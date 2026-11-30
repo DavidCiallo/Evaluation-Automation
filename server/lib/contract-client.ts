@@ -16,16 +16,15 @@ interface QuickPayload {
     internal_min: number;
 }
 
-export const DEFAULT_INTERNAL_SIGNERS = ["xiaolv", "xiaoning"];
-
 function readConfig(): { baseUrl: string; apiKey: string; signers: string[] } {
     const p = getIntegration("contract");
     return {
         baseUrl: p.baseUrl.replace(/\/+$/, ""),
         apiKey: p.secret,
+        // 不再兜底到硬编码名单：那些 id 在合同服务里未必存在，会变成「缺乏内部人员」
         signers: p.signers
             ? p.signers.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
-            : DEFAULT_INTERNAL_SIGNERS,
+            : [],
     };
 }
 

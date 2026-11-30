@@ -161,8 +161,11 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
         throw "确认单服务未配置（API Key），请在「系统配置 → 外围系统接入」中补全";
     }
 
-    // 现在只要客户确认就生效，内部签署人仅作记录，不足也不再拦截签发
+    // 客户 + 一位内部员工即可生效；内部名单在「系统设置 → 外围系统接入 → 确认单」里填
     const internals = internalSigners();
+    if (internals.length === 0) {
+        throw "确认单需要至少一位内部签署人，请在「系统设置 → 外围系统接入 → 确认单」的「内部签署人」里填写账号 id（多个用逗号分隔）";
+    }
 
     const deadline = Date.now() + DEADLINE_DAYS * 86400000;
     const stdData = order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData | undefined;
@@ -195,8 +198,8 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
             external_names: [name || "申请人"],
             internal_ids: internals,
             external_min: 1,
-            // 0 = 不要求内部会签，客户签完即可
-            internal_min: 0,
+            // 客户 1 位 + 内部 1 位即生效
+            internal_min: 1,
         });
 
         await repo.insert({
