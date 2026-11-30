@@ -21,9 +21,6 @@ const submissionRepo: Repository<SubmissionEntity> = Repository.instance("Submis
 
 const DEADLINE_DAYS = 3;
 
-const INTERNAL_MIN = 2;
-const INTERNAL_APPROVE_MIN = 1;
-
 function toDTO(e: ConfirmationEntity, withUrl = true): ConfirmationDTO {
     return {
         id: e.id,
@@ -164,12 +161,8 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
         throw "确认单服务未配置（API Key），请在「系统配置 → 外围系统接入」中补全";
     }
 
+    // 现在只要客户确认就生效，内部签署人仅作记录，不足也不再拦截签发
     const internals = internalSigners();
-    if (internals.length < INTERNAL_MIN) {
-        throw `内部签署人不足：需要 ${INTERNAL_MIN} 位，当前配置为 ${internals.length} 位${
-            internals.length ? `（${internals.join("、")}）` : ""
-        }。请在「系统配置 → 确认单」中补全。`;
-    }
 
     const deadline = Date.now() + DEADLINE_DAYS * 86400000;
     const stdData = order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData | undefined;
@@ -202,7 +195,8 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
             external_names: [name || "申请人"],
             internal_ids: internals,
             external_min: 1,
-            internal_min: INTERNAL_APPROVE_MIN,
+            // 0 = 不要求内部会签，客户签完即可
+            internal_min: 0,
         });
 
         await repo.insert({
