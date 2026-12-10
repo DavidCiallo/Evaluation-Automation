@@ -9,6 +9,65 @@ export interface MailboxInfo {
     provider: string;
     forward_enabled: boolean;
     last_sync_time: number | null;
+    domain?: string;
+    local_part?: string;
+    imap_host?: string;
+    imap_port?: number;
+    imap_tls?: number;
+    sync_interval?: number;
+    sync_error?: string;
+    note?: string;
+    labels?: string[];
+    has_credential?: boolean;
+}
+
+export interface EmailProviderPresetDTO {
+    key: string;
+    label: string;
+    host: string;
+    port: number;
+    tls: boolean;
+}
+
+export interface MailboxGrantDTO {
+    id: string;
+    mailbox_id: string;
+    address: string;
+    start_time: number;
+    end_time: number;
+    note: string;
+    can_send?: number | boolean;
+    create_time?: number;
+    delete_time?: number | null;
+}
+
+export interface EmailStrategyDTO {
+    id: string;
+    name: string;
+    from_pattern: string;
+    to_pattern: string;
+    subject_pattern: string;
+    forward_to: string;
+    action: string;
+    webhook_url: string;
+    archive_after_hours?: number;
+    enabled: number;
+    account_id?: string;
+    scope?: string;
+    grant_id?: string;
+}
+
+export interface EmailSafetyDTO {
+    id: string;
+    type: string;
+    value: string;
+    note: string;
+    action?: string;
+    match_field?: string;
+    match_mode?: string;
+    priority?: number;
+    enabled?: boolean;
+    scope?: string;
 }
 
 export interface EmailLinkEntity {

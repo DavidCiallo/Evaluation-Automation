@@ -3,6 +3,10 @@ import {
     EmailDetailDTO,
     EmailLinkDTO,
     MailboxInfo,
+    EmailProviderPresetDTO,
+    MailboxGrantDTO,
+    EmailStrategyDTO,
+    EmailSafetyDTO,
 } from "./email.entity";
 
 export const emailRoutes = {
@@ -10,12 +14,97 @@ export const emailRoutes = {
     prefix: "/email",
     mailboxes: {
         path: "/mailboxes",
+        request: {} as { type?: string; auth?: string },
+        response: {} as { success: boolean; data?: { list: MailboxInfo[]; domains?: string[]; labels?: string[]; base_url?: string }; message?: string },
+    },
+    mailboxSave: {
+        path: "/mailbox-save",
+        request: {} as { id?: string; mailbox: Record<string, any>; auth?: string },
+        response: {} as { success: boolean; data?: { mailbox: MailboxInfo }; message?: string },
+    },
+    mailboxDelete: {
+        path: "/mailbox-delete",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    mailboxSync: {
+        path: "/mailbox-sync",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { imported: number; scanned: number }; message?: string },
+    },
+    mailboxLabelSave: {
+        path: "/mailbox-label-save",
+        request: {} as { id: string; label: string; auth?: string },
+        response: {} as { success: boolean; data?: { mailbox: MailboxInfo }; message?: string },
+    },
+    mailboxLabelRemove: {
+        path: "/mailbox-label-remove",
+        request: {} as { id: string; label: string; auth?: string },
+        response: {} as { success: boolean; data?: { mailbox: MailboxInfo }; message?: string },
+    },
+    mailboxProviders: {
+        path: "/mailbox-providers",
         request: {} as { auth?: string },
-        response: {} as { success: boolean; data?: { list: MailboxInfo[] }; message?: string },
+        response: {} as { success: boolean; data?: { presets: EmailProviderPresetDTO[] }; message?: string },
+    },
+    grantList: {
+        path: "/grant-list",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { list: MailboxGrantDTO[]; base_url?: string }; message?: string },
+    },
+    grantCreate: {
+        path: "/grant-create",
+        request: {} as { mailbox_id: string; days?: number; note?: string; can_send?: boolean; auth?: string },
+        response: {} as { success: boolean; data?: { token: string; grant: MailboxGrantDTO; link?: string }; message?: string },
+    },
+    grantRevoke: {
+        path: "/grant-revoke",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    strategyList: {
+        path: "/strategy-list",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { list: EmailStrategyDTO[] }; message?: string },
+    },
+    strategySave: {
+        path: "/strategy-save",
+        request: {} as { strategy: Partial<EmailStrategyDTO>; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    strategyDelete: {
+        path: "/strategy-delete",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    safetyList: {
+        path: "/safety-list",
+        request: {} as { type?: string; auth?: string },
+        response: {} as { success: boolean; data?: { list: EmailSafetyDTO[] }; message?: string },
+    },
+    safetySave: {
+        path: "/safety-save",
+        request: {} as { entry: Partial<EmailSafetyDTO>; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    safetyDelete: {
+        path: "/safety-delete",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    deleteEmail: {
+        path: "/delete",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    scanEmails: {
+        path: "/scan",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { scanned: number; imported: number }; message?: string },
     },
     list: {
         path: "/list",
-        request: {} as { account?: string; keyword?: string; page?: number; limit?: number; auth?: string },
+        request: {} as { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number; auth?: string },
         response: {} as { success: boolean; data?: { list: EmailDTO[]; total: number; accounts: string[] }; message?: string },
     },
     detail: {

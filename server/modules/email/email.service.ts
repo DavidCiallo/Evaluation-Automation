@@ -26,11 +26,89 @@ export function extractEmailAddress(raw: string): string {
 }
 
 
-export async function listMailboxes(): Promise<MailboxInfo[]> {
-    return emailClient.listMailboxes();
+export async function listMailboxes(type?: string): Promise<{ list: MailboxInfo[]; domains: string[]; labels: string[]; base_url: string }> {
+    const res = await emailClient.listMailboxesDetailed(type);
+    return { ...res, base_url: emailClient.getBaseUrl() };
 }
 
-export async function listEmails(opts: { account?: string; keyword?: string; page?: number; limit?: number }): Promise<{
+export async function saveMailbox(input: { id?: string; mailbox: Record<string, any> }): Promise<MailboxInfo> {
+    return emailClient.saveMailbox(input);
+}
+
+export async function deleteMailbox(id: string): Promise<void> {
+    return emailClient.deleteMailbox(id);
+}
+
+export async function syncMailbox(id: string): Promise<{ imported: number; scanned: number }> {
+    return emailClient.syncMailbox(id);
+}
+
+export async function addMailboxLabel(id: string, label: string): Promise<MailboxInfo> {
+    return emailClient.addMailboxLabel(id, label);
+}
+
+export async function removeMailboxLabel(id: string, label: string): Promise<MailboxInfo> {
+    return emailClient.removeMailboxLabel(id, label);
+}
+
+export async function listProviders() {
+    return emailClient.listProviders();
+}
+
+export async function listGrants() {
+    const list = await emailClient.listGrants();
+    return { list, base_url: emailClient.getBaseUrl() };
+}
+
+export async function createGrant(input: { mailbox_id: string; days?: number; note?: string; can_send?: boolean }) {
+    const res = await emailClient.createGrant({
+        mailbox_id: input.mailbox_id,
+        days: Number(input.days || 7),
+        note: input.note || "",
+        can_send: input.can_send === true,
+    });
+    const base = emailClient.getBaseUrl();
+    const link = base && res.token ? `${base}/?tauth=${encodeURIComponent(res.token)}` : undefined;
+    return { ...res, link };
+}
+
+export async function revokeGrant(id: string): Promise<void> {
+    return emailClient.revokeGrant(id);
+}
+
+export async function listStrategies() {
+    return emailClient.listStrategies();
+}
+
+export async function saveStrategy(strategy: Record<string, any>): Promise<void> {
+    return emailClient.saveStrategy(strategy);
+}
+
+export async function deleteStrategy(id: string): Promise<void> {
+    return emailClient.deleteStrategy(id);
+}
+
+export async function listSafety(type?: string) {
+    return emailClient.listSafety(type);
+}
+
+export async function saveSafety(entry: Record<string, any>): Promise<void> {
+    return emailClient.saveSafety(entry);
+}
+
+export async function deleteSafety(id: string): Promise<void> {
+    return emailClient.deleteSafety(id);
+}
+
+export async function deleteEmail(id: string): Promise<void> {
+    return emailClient.deleteEmail(id);
+}
+
+export async function scanEmails(): Promise<{ scanned: number; imported: number }> {
+    return emailClient.scanEmails();
+}
+
+export async function listEmails(opts: { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number }): Promise<{
     list: EmailDTO[];
     total: number;
     accounts: string[];

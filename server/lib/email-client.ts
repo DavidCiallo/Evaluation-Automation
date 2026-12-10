@@ -39,6 +39,37 @@ export interface MailboxInfo {
     last_sync_time: number | null;
     labels: string[];
     domain: string;
+    local_part?: string;
+    imap_host?: string;
+    imap_port?: number;
+    imap_tls?: number;
+    sync_interval?: number;
+    sync_error?: string;
+    note?: string;
+    has_credential?: boolean;
+}
+
+function mapMailbox(x: any): MailboxInfo {
+    return {
+        id: String(x?.id || ""),
+        address: String(x?.address || ""),
+        name: String(x?.name || ""),
+        type: String(x?.type || ""),
+        status: String(x?.status || ""),
+        provider: String(x?.provider || ""),
+        forward_enabled: !!x?.forward_enabled,
+        last_sync_time: x?.last_sync_time != null ? Number(x.last_sync_time) : null,
+        labels: Array.isArray(x?.labels) ? x.labels.map((l: any) => String(l)) : [],
+        domain: String(x?.domain || ""),
+        local_part: x?.local_part ? String(x.local_part) : undefined,
+        imap_host: x?.imap_host ? String(x.imap_host) : undefined,
+        imap_port: x?.imap_port != null ? Number(x.imap_port) : undefined,
+        imap_tls: x?.imap_tls != null ? Number(x.imap_tls) : undefined,
+        sync_interval: x?.sync_interval != null ? Number(x.sync_interval) : undefined,
+        sync_error: x?.sync_error ? String(x.sync_error) : "",
+        note: x?.note ? String(x.note) : "",
+        has_credential: !!x?.has_credential,
+    };
 }
 
 class EmailClient {
@@ -102,15 +133,26 @@ class EmailClient {
         return (json.data ?? json) as T;
     }
 
+    getBaseUrl(): string {
+        try {
+            return this.ensureConfig().baseUrl.replace(/\/+$/, "");
+        } catch {
+            return "";
+        }
+    }
+
     async listAccounts(): Promise<string[]> {
-        const d = await this.post<any>("/api/email/list", { page: 1, limit: 1 });
+        const d = await this.post<any>("/api/email/list", { limit: 1, offset: 0 });
         return d?.accounts || [];
     }
 
-    async listEmails(opts?: { account?: string; keyword?: string; page?: number; limit?: number }): Promise<{ list: EmailListItem[]; total: number; accounts: string[] }> {
-        const body: Record<string, any> = { page: opts?.page || 1, limit: opts?.limit || 30 };
-        if (opts?.account) body.account = opts.account;
-        if (opts?.keyword) body.keyword = opts.keyword;
+    async listEmails(opts?: { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number }): Promise<{ list: EmailListItem[]; total: number; accounts: string[] }> {
+        const limit = Math.min(Math.max(Number(opts?.limit || 30), 1), 200);
+        const page = Math.max(Number(opts?.page || 1), 1);
+        const body: Record<string, any> = { limit, offset: (page - 1) * limit };
+        if (opts?.account) body.account_id = opts.account;
+        if (opts?.keyword) body.q = opts.keyword;
+        if (opts?.blocked !== undefined) body.blocked = opts.blocked;
         const d = await this.post<any>("/api/email/list", body);
         const list: EmailListItem[] = (d?.list || []).map((x: any) => ({
             id: String(x.id),
@@ -177,20 +219,88 @@ class EmailClient {
         };
     }
 
+    async listMailboxesDetailed(type?: string): Promise<{ list: MailboxInfo[]; domains: string[]; labels: string[] }> {
+        const d = await this.post<any>("/api/mailbox/list", type ? { type } : {});
+        return {
+            list: (d?.list || []).map(mapMailbox),
+            domains: Array.isArray(d?.domains) ? d.domains.map(String) : [],
+            labels: Array.isArray(d?.labels) ? d.labels.map(String) : [],
+        };
+    }
+
     async listMailboxes(): Promise<MailboxInfo[]> {
-        const d = await this.post<any>("/api/mailbox/list", {});
-        return (d?.list || []).map((x: any) => ({
-            id: String(x.id || ""),
-            address: String(x.address || ""),
-            name: String(x.name || ""),
-            type: String(x.type || ""),
-            status: String(x.status || ""),
-            provider: String(x.provider || ""),
-            forward_enabled: !!x.forward_enabled,
-            last_sync_time: x.last_sync_time != null ? Number(x.last_sync_time) : null,
-            labels: Array.isArray(x.labels) ? x.labels.map((l: any) => String(l)) : [],
-            domain: String(x.domain || ""),
-        }));
+        const { list } = await this.listMailboxesDetailed();
+        return list;
+    }
+
+    async saveMailbox(input: { id?: string; mailbox: Record<string, any> }): Promise<MailboxInfo> {
+        const payload: Record<string, any> = { mailbox: input.mailbox };
+        if (input.id) payload.id = input.id;
+        const d = await this.post<any>("/api/mailbox/save", payload);
+        return mapMailbox(d);
+    }
+
+    async deleteMailbox(id: string): Promise<void> {
+        await this.post<any>("/api/mailbox/delete", { id });
+    }
+
+    async syncMailbox(id: string): Promise<{ imported: number; scanned: number }> {
+        const d = await this.post<any>("/api/mailbox/sync", { id }, 60000);
+        return { imported: Number(d?.imported || 0), scanned: Number(d?.scanned || 0) };
+    }
+
+    async addMailboxLabel(id: string, label: string): Promise<MailboxInfo> {
+        const d = await this.post<any>("/api/mailbox/label-save", { id, label });
+        return mapMailbox(d);
+    }
+
+    async removeMailboxLabel(id: string, label: string): Promise<MailboxInfo> {
+        const d = await this.post<any>("/api/mailbox/label-remove", { id, label });
+        return mapMailbox(d);
+    }
+
+    async listProviders(): Promise<Array<{ key: string; label: string; host: string; port: number; tls: boolean }>> {
+        const d = await this.post<any>("/api/mailbox/providers", {});
+        return Array.isArray(d?.presets) ? d.presets : [];
+    }
+
+    async revokeGrant(id: string): Promise<void> {
+        await this.post<any>("/api/mailbox/grant-revoke", { id });
+    }
+
+    async listStrategies(): Promise<any[]> {
+        const d = await this.post<any>("/api/strategy/list", {});
+        return Array.isArray(d?.list) ? d.list : [];
+    }
+
+    async saveStrategy(strategy: Record<string, any>): Promise<void> {
+        await this.post<any>("/api/strategy/save", { strategy });
+    }
+
+    async deleteStrategy(id: string): Promise<void> {
+        await this.post<any>("/api/strategy/delete", { id });
+    }
+
+    async listSafety(type?: string): Promise<any[]> {
+        const d = await this.post<any>("/api/safety/list", type ? { type } : {});
+        return Array.isArray(d?.list) ? d.list : [];
+    }
+
+    async saveSafety(entry: Record<string, any>): Promise<void> {
+        await this.post<any>("/api/safety/save", { entry });
+    }
+
+    async deleteSafety(id: string): Promise<void> {
+        await this.post<any>("/api/safety/delete", { id });
+    }
+
+    async deleteEmail(id: string): Promise<void> {
+        await this.post<any>("/api/email/delete", { id });
+    }
+
+    async scanEmails(): Promise<{ scanned: number; imported: number }> {
+        const d = await this.post<any>("/api/email/scan", {}, 60000);
+        return { scanned: Number(d?.scanned || 0), imported: Number(d?.imported || 0) };
     }
 
     async pickFreeMailbox(domains?: string | string[]): Promise<MailboxInfo | null> {

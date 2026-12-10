@@ -1,14 +1,107 @@
 import { emailRoutes } from "../../../shared/modules/email/email.router";
 import * as svc from "./email.service";
 
-async function mailboxes() {
-    return { list: await svc.listMailboxes() };
+async function mailboxes(request: any) {
+    return svc.listMailboxes(request?.type ? String(request.type) : undefined);
+}
+
+async function mailboxSave(request: any) {
+    if (!request?.mailbox) throw "mailbox is required";
+    return { mailbox: await svc.saveMailbox({ id: request.id ? String(request.id) : undefined, mailbox: request.mailbox }) };
+}
+
+async function mailboxDelete(request: any) {
+    if (!request?.id) throw "id is required";
+    await svc.deleteMailbox(String(request.id));
+    return { ok: true };
+}
+
+async function mailboxSync(request: any) {
+    if (!request?.id) throw "id is required";
+    return svc.syncMailbox(String(request.id));
+}
+
+async function mailboxLabelSave(request: any) {
+    if (!request?.id || !request?.label) throw "id and label are required";
+    return { mailbox: await svc.addMailboxLabel(String(request.id), String(request.label)) };
+}
+
+async function mailboxLabelRemove(request: any) {
+    if (!request?.id || !request?.label) throw "id and label are required";
+    return { mailbox: await svc.removeMailboxLabel(String(request.id), String(request.label)) };
+}
+
+async function mailboxProviders() {
+    return { presets: await svc.listProviders() };
+}
+
+async function grantList() {
+    return svc.listGrants();
+}
+
+async function grantCreate(request: any) {
+    if (!request?.mailbox_id) throw "mailbox_id is required";
+    return svc.createGrant({
+        mailbox_id: String(request.mailbox_id),
+        days: request.days != null ? Number(request.days) : 7,
+        note: request.note ? String(request.note) : "",
+        can_send: request.can_send === true,
+    });
+}
+
+async function grantRevoke(request: any) {
+    if (!request?.id) throw "id is required";
+    await svc.revokeGrant(String(request.id));
+    return { ok: true };
+}
+
+async function strategyList() {
+    return { list: await svc.listStrategies() };
+}
+
+async function strategySave(request: any) {
+    if (!request?.strategy) throw "strategy is required";
+    await svc.saveStrategy(request.strategy);
+    return { ok: true };
+}
+
+async function strategyDelete(request: any) {
+    if (!request?.id) throw "id is required";
+    await svc.deleteStrategy(String(request.id));
+    return { ok: true };
+}
+
+async function safetyList(request: any) {
+    return { list: await svc.listSafety(request?.type ? String(request.type) : undefined) };
+}
+
+async function safetySave(request: any) {
+    if (!request?.entry) throw "entry is required";
+    await svc.saveSafety(request.entry);
+    return { ok: true };
+}
+
+async function safetyDelete(request: any) {
+    if (!request?.id) throw "id is required";
+    await svc.deleteSafety(String(request.id));
+    return { ok: true };
+}
+
+async function deleteEmail(request: any) {
+    if (!request?.id) throw "id is required";
+    await svc.deleteEmail(String(request.id));
+    return { ok: true };
+}
+
+async function scanEmails() {
+    return svc.scanEmails();
 }
 
 async function list(request: any) {
     return svc.listEmails({
         account: request.account || undefined,
         keyword: request.keyword || undefined,
+        blocked: typeof request.blocked === "boolean" ? request.blocked : undefined,
         page: Number(request.page || 1),
         limit: Math.min(Number(request.limit || 30), 100),
     });
@@ -72,5 +165,33 @@ async function scanLinks(request: any) {
 
 export const emailMount = {
     routes: emailRoutes,
-    handlers: { mailboxes, list, detail, send, attachment, sendLog, summarize, draftReply, customerLinks, scanLinks },
+    handlers: {
+        mailboxes,
+        mailboxSave,
+        mailboxDelete,
+        mailboxSync,
+        mailboxLabelSave,
+        mailboxLabelRemove,
+        mailboxProviders,
+        grantList,
+        grantCreate,
+        grantRevoke,
+        strategyList,
+        strategySave,
+        strategyDelete,
+        safetyList,
+        safetySave,
+        safetyDelete,
+        deleteEmail,
+        scanEmails,
+        list,
+        detail,
+        send,
+        attachment,
+        sendLog,
+        summarize,
+        draftReply,
+        customerLinks,
+        scanLinks,
+    },
 };
