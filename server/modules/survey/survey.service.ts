@@ -47,19 +47,39 @@ export function buildPublicFormUrl(firstFieldId: string): string {
     return `${base}/fill?t=${firstFieldId}`;
 }
 
-export async function getFormTheme(formName: string): Promise<SurveyTheme | null> {
-    if (!formName) return null;
+const DEFAULT_NOWORRY_THEME: SurveyTheme = {
+    style: "classic",
+    body_bg: "#EAE6E3",
+    card_bg: "#FEFEFE",
+    bg_image_url: "/themes/noworry/bg.jpg",
+    banner_url: "/themes/noworry/banner.jpg",
+    logo_url: "/themes/noworry/logo.png",
+    headline_color: "#3E3D32",
+    subtitle_color: "#3E3D32",
+    theme_color: "#C69C57",
+    title_color: "#C0392B",
+    desc_color: "#666666",
+    submit_bg: "#C16071",
+    submit_color: "#FFFFFF",
+    submit_text: "Submit",
+    show_numbers: true,
+};
+
+export async function getFormTheme(formName: string): Promise<SurveyTheme> {
+    if (!formName) return DEFAULT_NOWORRY_THEME;
     const row = await settingRepo.findOne({ key: `form_theme:${formName}` });
-    if (!row) return null;
-    if (row.value && typeof row.value === "object") return row.value as SurveyTheme;
+    if (!row) return DEFAULT_NOWORRY_THEME;
+    if (row.value && typeof row.value === "object") {
+        return { ...DEFAULT_NOWORRY_THEME, ...(row.value as SurveyTheme) };
+    }
     if (typeof row.value === "string" && row.value.trim()) {
         try {
-            return JSON.parse(row.value) as SurveyTheme;
+            return { ...DEFAULT_NOWORRY_THEME, ...(JSON.parse(row.value) as SurveyTheme) };
         } catch {
-            return null;
+            return DEFAULT_NOWORRY_THEME;
         }
     }
-    return null;
+    return DEFAULT_NOWORRY_THEME;
 }
 
 export async function getFieldList(formName: string): Promise<SurveyFieldEntity[]> {
