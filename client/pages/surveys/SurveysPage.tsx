@@ -38,6 +38,17 @@ const FIELD_TYPES: { value: SurveyFieldType; label: string }[] = [
     { value: "divider", label: "分隔线" },
 ]
 
+const PRIORITY_NAME_KEYS = ["中文姓名", "姓名", "名字", "Name", "FullName", "FirstName"]
+
+function pickPriorityField(fields: SurveyFieldEntity[]): SurveyFieldEntity | null {
+    const enabled = fields.filter((f) => !f.disabled && f.field_type !== "notice" && f.field_type !== "divider")
+    for (const key of PRIORITY_NAME_KEYS) {
+        const hit = enabled.find((f) => f.field_name.toLowerCase().includes(key.toLowerCase()))
+        if (hit) return hit
+    }
+    return enabled.find((f) => f.field_type !== "checkbox") || enabled[0] || null
+}
+
 function fmtTime(ts: number): string {
     if (!ts) return "—"
     return new Date(ts).toLocaleString("zh-CN", { hour12: false })
@@ -51,6 +62,7 @@ export function SurveysPage() {
     const [loadingForms, setLoadingForms] = useState(true)
 
     const [fields, setFields] = useState<SurveyFieldEntity[]>([])
+    const [displayFieldId, setDisplayFieldId] = useState<string>("")
     const [loadingFields, setLoadingFields] = useState(false)
 
     const [records, setRecords] = useState<SurveyGroupedRecord[]>([])
@@ -96,7 +108,12 @@ export function SurveysPage() {
         setLoadingFields(true)
         try {
             const res: any = await surveyApi.fieldList({ form_name: formName, auth })
-            setFields((res?.data?.list as SurveyFieldEntity[]) || [])
+            const list = (res?.data?.list as SurveyFieldEntity[]) || []
+            setFields(list)
+            setDisplayFieldId((prev) => {
+                if (prev && list.some((f) => f.id === prev && !f.disabled)) return prev
+                return pickPriorityField(list)?.id || ""
+            })
         } catch (e: any) {
             toast.error(`加载字段失败: ${e?.message || ""}`)
         } finally {
@@ -286,6 +303,19 @@ export function SurveysPage() {
         return s
     }
 
+    const enabledInputFields = fields.filter(
+        (f) => !f.disabled && f.field_type !== "notice" && f.field_type !== "divider",
+    )
+    const primaryField =
+        enabledInputFields.find((f) => f.id === displayFieldId) || pickPriorityField(fields)
+
+    const getPrimaryDisplay = (rec: SurveyGroupedRecord): string => {
+        if (!primaryField) return ""
+        const cell = rec.data.find((d) => d.field_id === primaryField.id)
+        const text = resolveRecordDisplay(primaryField, cell?.field_value)
+        return text === "—" ? "" : text
+    }
+
     const totalPages = Math.max(1, Math.ceil(recordTotal / 10))
 
     return (
@@ -401,12 +431,26 @@ export function SurveysPage() {
                                 </Button>
                             )}
                             {tab === "records" && (
-                                <div className="ml-auto flex items-center gap-1.5">
+                                <div className="ml-auto flex flex-wrap items-center gap-1.5">
+                                    {enabledInputFields.length > 0 && (
+                                        <select
+                                            value={primaryField?.id || ""}
+                                            onChange={(e) => setDisplayFieldId(e.target.value)}
+                                            title="主显示字段"
+                                            className="border-input bg-background h-7 max-w-[160px] rounded-md border px-2 text-xs"
+                                        >
+                                            {enabledInputFields.map((f) => (
+                                                <option key={f.id} value={f.id}>
+                                                    {f.field_name}
+                                                </option>
+                                            ))}
+                                        </select>
+                                    )}
                                     <Input
                                         value={recordSearch}
                                         onChange={(e) => setRecordSearch(e.target.value)}
                                         onKeyDown={(e) => e.key === "Enter" && loadRecords(1)}
-                                        placeholder="搜索内容或 item_id"
+                                        placeholder="搜索姓名、内容或 item_id"
                                         className="h-7 w-48 text-xs"
                                     />
                                     <Button size="sm" variant="outline" className="h-7 px-2" onClick={() => loadRecords(1)}>
@@ -531,19 +575,35 @@ export function SurveysPage() {
                                 <p className="text-muted-foreground py-8 text-center text-sm">暂无提交记录</p>
                             )}
                             {records.map((rec) => {
-                                const preview = fields
-                                    .filter((f) => !f.disabled && f.field_type !== "notice" && f.field_type !== "divider")
-                                    .slice(0, 4)
+                                const primaryVal = getPrimaryDisplay(rec)
+                                const preview = enabledInputFields
+                                    .filter(
+                                        (f) =>
+                                            f.id !== primaryField?.id &&
+                                            f.field_type !== "checkbox" &&
+                                            f.field_name.length <= 24,
+                                    )
                                     .map((f) => {
                                         const cell = rec.data.find((d) => d.field_id === f.id)
-                                        return `${f.field_name}: ${resolveRecordDisplay(f, cell?.field_value)}`
+                                        const val = resolveRecordDisplay(f, cell?.field_value)
+                                        return val !== "—" ? `${f.field_name.split("\n")[0]}: ${val}` : ""
                                     })
+                                    .filter(Boolean)
+                                    .slice(0, 3)
                                     .join(" · ")
                                 return (
                                     <div key={rec.item_id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs">
-                                        <span className="font-mono font-medium">{rec.item_id}</span>
+                                        <span className="font-semibold text-sm">
+                                            {primaryVal || "（未填写）"}
+                                        </span>
+                                        <Badge variant="outline" className="font-mono text-[10px]">
+                                            {rec.item_id}
+                                        </Badge>
                                         <span className="text-muted-foreground">{fmtTime(rec.submit_time)}</span>
-                                        <span className="text-muted-foreground min-w-0 flex-1 truncate">{preview}</span>
+                                        {preview && (
+                                            <span className="text-muted-foreground min-w-0 flex-1 truncate">{preview}</span>
+                                        )}
+                                        {!preview && <span className="flex-1" />}
                                         <div className="flex items-center gap-1">
                                             <Button
                                                 size="sm"
@@ -688,7 +748,9 @@ export function SurveysPage() {
             <Dialog open={!!viewRecord} onOpenChange={(o) => !o && setViewRecord(null)}>
                 <DialogContent className="max-w-2xl">
                     <DialogHeader>
-                        <DialogTitle>提交详情 · {viewRecord?.item_id}</DialogTitle>
+                        <DialogTitle>
+                            提交详情 · {viewRecord && getPrimaryDisplay(viewRecord) ? `${getPrimaryDisplay(viewRecord)} (${viewRecord.item_id})` : viewRecord?.item_id}
+                        </DialogTitle>
                         <DialogDescription>最近更新：{fmtTime(viewRecord?.submit_time || 0)}</DialogDescription>
                     </DialogHeader>
                     {viewRecord && (
