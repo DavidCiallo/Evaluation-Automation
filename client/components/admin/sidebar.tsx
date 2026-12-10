@@ -33,7 +33,7 @@ const mainNav: NavItem[] = [
   { title: "会话工单", href: "/cases", icon: Inbox },
   { title: "订单管理", href: "/orders", icon: ClipboardList },
   { title: "确认单管理", href: "/contracts", icon: FileCheck2 },
-  { title: "简表管理", href: "/surveys", icon: FileSpreadsheet },
+  { title: "表单管理", href: "/surveys", icon: FileSpreadsheet },
   { title: "客户档案", href: "/customers", icon: IdCard },
   { title: "邮件中心", href: "/emails", icon: Mail, badge: "AI" },
   { title: "自动化任务", href: "/jobs", icon: ListChecks },

@@ -59,7 +59,7 @@ export function SurveysPage() {
     const auth = getAuth()
     const [forms, setForms] = useState<SurveyFormBrief[]>([])
     const [selectedForm, setSelectedForm] = useState<string>("")
-    const [tab, setTab] = useState<"fields" | "records">("fields")
+    const [tab, setTab] = useState<"records" | "fields">("records")
     const [loadingForms, setLoadingForms] = useState(true)
 
     const [fields, setFields] = useState<SurveyFieldEntity[]>([])
@@ -98,7 +98,7 @@ export function SurveysPage() {
                 setSelectedForm("")
             }
         } catch (e: any) {
-            toast.error(`加载简表列表失败: ${e?.message || ""}`)
+            toast.error(`加载表单列表失败: ${e?.message || ""}`)
         } finally {
             setLoadingForms(false)
         }
@@ -169,7 +169,7 @@ export function SurveysPage() {
         try {
             const res: any = await surveyApi.formCreate({ form_name: newFormName.trim(), auth })
             if (res?.success === false) return toast.error(res?.message || "创建失败")
-            toast.success("简表已创建")
+            toast.success("表单已创建")
             const createdName = newFormName.trim()
             setNewFormOpen(false)
             setNewFormName("")
@@ -181,7 +181,7 @@ export function SurveysPage() {
     }
 
     const doDeleteForm = async (name: string) => {
-        if (!window.confirm(`确认删除简表「${name}」及其全部字段与记录？`)) return
+        if (!window.confirm(`确认删除表单「${name}」及其全部字段与记录？`)) return
         try {
             await surveyApi.formDelete({ form_name: name, auth })
             toast.success("已删除")
@@ -373,18 +373,18 @@ export function SurveysPage() {
                     <div className="flex items-center justify-between gap-2">
                         <CardTitle className="flex items-center gap-2 text-base">
                             <FileSpreadsheet className="size-4" />
-                            简表列表
+                            表单列表
                         </CardTitle>
                         <Button size="sm" variant="outline" className="h-7 px-2 text-xs" onClick={() => setNewFormOpen(true)}>
                             <Plus className="mr-1 size-3" /> 新建
                         </Button>
                     </div>
-                    <CardDescription>内置简表系统，支持公开填写页 /fill?t=...</CardDescription>
+                    <CardDescription>内置表单系统，支持公开填写页 /fill?t=...</CardDescription>
                 </CardHeader>
                 <CardContent className="space-y-1.5">
                     {loadingForms && <p className="text-muted-foreground text-xs">加载中…</p>}
                     {!loadingForms && forms.length === 0 && (
-                        <p className="text-muted-foreground text-xs">暂无简表，可点击新建或运行迁移脚本导入。</p>
+                        <p className="text-muted-foreground text-xs">暂无表单，可点击新建或同步导入。</p>
                     )}
                     {forms.map((f) => {
                         const active = f.form_name === selectedForm
@@ -413,7 +413,7 @@ export function SurveysPage() {
                                 </button>
                                 <button
                                     type="button"
-                                    title="删除简表"
+                                    title="删除表单"
                                     onClick={() => doDeleteForm(f.form_name)}
                                     className="text-muted-foreground hover:text-destructive shrink-0 p-1"
                                 >
@@ -429,7 +429,7 @@ export function SurveysPage() {
                 <CardHeader>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <CardTitle className="text-base">{selectedForm || "请选择左侧简表"}</CardTitle>
+                            <CardTitle className="text-base">{selectedForm || "请选择左侧表单"}</CardTitle>
                             {activeForm && (
                                 <CardDescription>
                                     共 {activeForm.field_count} 个字段 · {activeForm.records_num} 条提交
@@ -465,19 +465,19 @@ export function SurveysPage() {
                         <div className="flex items-center gap-2 pt-2">
                             <Button
                                 size="sm"
-                                variant={tab === "fields" ? "default" : "outline"}
-                                className="h-7 px-2.5 text-xs"
-                                onClick={() => setTab("fields")}
-                            >
-                                <Settings2 className="mr-1 size-3" /> 字段管理（{fields.length}）
-                            </Button>
-                            <Button
-                                size="sm"
                                 variant={tab === "records" ? "default" : "outline"}
                                 className="h-7 px-2.5 text-xs"
                                 onClick={() => setTab("records")}
                             >
                                 <List className="mr-1 size-3" /> 提交记录（{recordTotal}）
+                            </Button>
+                            <Button
+                                size="sm"
+                                variant={tab === "fields" ? "default" : "outline"}
+                                className="h-7 px-2.5 text-xs"
+                                onClick={() => setTab("fields")}
+                            >
+                                <Settings2 className="mr-1 size-3" /> 字段管理（{fields.length}）
                             </Button>
                             {tab === "fields" && (
                                 <Button size="sm" className="ml-auto h-7 px-2.5 text-xs" onClick={() => setNewFieldOpen(true)}>
@@ -538,7 +538,7 @@ export function SurveysPage() {
                 </CardHeader>
 
                 <CardContent>
-                    {!selectedForm && <p className="text-muted-foreground py-8 text-center text-sm">请先选择或新建一个简表</p>}
+                    {!selectedForm && <p className="text-muted-foreground py-8 text-center text-sm">请先选择或新建一个表单</p>}
 
                     {selectedForm && tab === "fields" && (
                         <div className="space-y-2">
@@ -756,7 +756,7 @@ export function SurveysPage() {
             <Dialog open={newFormOpen} onOpenChange={setNewFormOpen}>
                 <DialogContent className="max-w-sm">
                     <DialogHeader>
-                        <DialogTitle>新建简表</DialogTitle>
+                        <DialogTitle>新建表单</DialogTitle>
                         <DialogDescription>创建后默认附带一个「中文姓名」字段，可在右侧继续添加字段。</DialogDescription>
                     </DialogHeader>
                     <Input
