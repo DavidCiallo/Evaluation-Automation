@@ -70,7 +70,6 @@ export function SurveysPage() {
     const [recordTotal, setRecordTotal] = useState(0)
     const [recordPage, setRecordPage] = useState(1)
     const [recordSearch, setRecordSearch] = useState("")
-    const [onlyNoted, setOnlyNoted] = useState(false)
     const [loadingRecords, setLoadingRecords] = useState(false)
     const [viewRecord, setViewRecord] = useState<SurveyGroupedRecord | null>(null)
     const [noteDraft, setNoteDraft] = useState("")
@@ -125,7 +124,7 @@ export function SurveysPage() {
         }
     }
 
-    const loadRecords = async (p = 1, formName = selectedForm, notedOnly = onlyNoted) => {
+    const loadRecords = async (p = 1, formName = selectedForm) => {
         if (!formName) {
             setRecords([])
             setRecordTotal(0)
@@ -138,7 +137,6 @@ export function SurveysPage() {
                 page: p,
                 page_size: 10,
                 search: recordSearch.trim() || undefined,
-                only_noted: notedOnly || undefined,
                 auth,
             })
             setRecords((res?.data?.records as SurveyGroupedRecord[]) || [])
@@ -158,9 +156,8 @@ export function SurveysPage() {
 
     useEffect(() => {
         if (!selectedForm) return
-        setOnlyNoted(false)
         loadFields(selectedForm)
-        loadRecords(1, selectedForm, false)
+        loadRecords(1, selectedForm)
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedForm])
 
@@ -500,19 +497,6 @@ export function SurveysPage() {
                                             ))}
                                         </select>
                                     )}
-                                    <Button
-                                        size="sm"
-                                        variant={onlyNoted ? "default" : "outline"}
-                                        className={`h-7 gap-1 px-2 text-xs ${onlyNoted ? "bg-sky-500 hover:bg-sky-600" : ""}`}
-                                        onClick={() => {
-                                            const next = !onlyNoted
-                                            setOnlyNoted(next)
-                                            loadRecords(1, selectedForm, next)
-                                        }}
-                                    >
-                                        <MessageSquareText className="size-3" />
-                                        仅看有备注
-                                    </Button>
                                     <Input
                                         value={recordSearch}
                                         onChange={(e) => setRecordSearch(e.target.value)}
@@ -660,26 +644,29 @@ export function SurveysPage() {
                                     .join(" · ")
                                 return (
                                     <div key={rec.item_id} className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs">
-                                        <span className="font-semibold text-sm">
+                                        <span
+                                            className="w-24 shrink-0 truncate font-semibold text-sm"
+                                            title={primaryVal || "（未填写）"}
+                                        >
                                             {primaryVal || "（未填写）"}
                                         </span>
-                                        {rec.notes && rec.notes.length > 0 && (
-                                            <button
-                                                type="button"
-                                                onClick={() => setViewRecord(rec)}
-                                                title={rec.notes.map((n) => n.content).join("\n")}
-                                                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-sky-500 px-2 py-0.5 text-[10px] font-medium text-white shadow-xs transition hover:bg-sky-600"
-                                            >
-                                                <MessageSquareText className="size-3" />
-                                                有备注 ({rec.notes.length})
-                                            </button>
-                                        )}
-                                        {rec.item_id.startsWith("mk_") && (
-                                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
-                                                麦客
-                                            </Badge>
-                                        )}
-                                        <Badge variant="outline" className="font-mono text-[10px]">
+                                        <Badge variant="secondary" className="w-10 shrink-0 justify-center px-1.5 py-0 text-[10px]">
+                                            {rec.item_id.startsWith("mk_") ? "麦客" : "表单"}
+                                        </Badge>
+                                        <span className="inline-flex w-10 shrink-0 items-center justify-center">
+                                            {rec.notes && rec.notes.length > 0 && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setViewRecord(rec)}
+                                                    title={rec.notes.map((n) => n.content).join("\n")}
+                                                    className="inline-flex cursor-pointer items-center gap-0.5 rounded bg-sky-500 px-1.5 py-0.5 text-[10px] font-medium text-white shadow-xs transition hover:bg-sky-600"
+                                                >
+                                                    <MessageSquareText className="size-3" />
+                                                    <span>{rec.notes.length}</span>
+                                                </button>
+                                            )}
+                                        </span>
+                                        <Badge variant="outline" className="shrink-0 font-mono text-[10px]">
                                             {rec.item_id}
                                         </Badge>
                                         <span className="text-muted-foreground">{fmtTime(rec.submit_time)}</span>
