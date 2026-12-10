@@ -104,7 +104,18 @@ export const emailRoutes = {
     },
     list: {
         path: "/list",
-        request: {} as { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number; auth?: string },
+        request: {} as {
+            account?: string;
+            to?: string;
+            keyword?: string;
+            blocked?: boolean;
+            has_code?: boolean;
+            has_links?: boolean;
+            has_attachments?: boolean;
+            page?: number;
+            limit?: number;
+            auth?: string;
+        },
         response: {} as { success: boolean; data?: { list: EmailDTO[]; total: number; accounts: string[] }; message?: string },
     },
     detail: {

@@ -94,6 +94,8 @@ export class EmailDTO {
     public has_attachments: boolean;
     public attachment_count: number;
     public blocked: boolean;
+    public blocked_by?: string;
+    public codes?: string[];
 
     constructor(origin: Partial<EmailDTO> & { id: string }) {
         this.id = origin.id;
@@ -105,6 +107,8 @@ export class EmailDTO {
         this.has_attachments = !!origin.has_attachments;
         this.attachment_count = origin.attachment_count || 0;
         this.blocked = !!origin.blocked;
+        this.blocked_by = origin.blocked_by || "";
+        this.codes = Array.isArray(origin.codes) ? origin.codes : [];
     }
 }
 

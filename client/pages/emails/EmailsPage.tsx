@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useState } from "react"
 import {
     Loader2, RefreshCw, MailPlus, ScanSearch, Wand2, Paperclip, Download, Search,
-    Inbox, Server, KeyRound, Route, ShieldAlert, ExternalLink, Trash2, Copy, Send,
+    Inbox, Server, KeyRound, Route, ShieldAlert, ExternalLink, Trash2, Copy, Send, Archive,
 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Badge } from "@/client/components/ui/badge"
@@ -12,6 +12,9 @@ import { Textarea } from "@/client/components/ui/textarea"
 import {
     Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogClose,
 } from "@/client/components/ui/dialog"
+import {
+    Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
+} from "@/client/components/ui/table"
 import { emailApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
 import type { EmailDTO, MailboxInfo } from "../../../shared/modules/email/email.entity"
@@ -21,6 +24,7 @@ import { StrategiesTab } from "./StrategiesTab"
 import { SafetyTab } from "./SafetyTab"
 
 const SENDER_DOMAINS = ["ehex.cc", "noworrytourism.cn", "163.com"]
+const PAGE_SIZE = 15
 
 type TabKey = "inbox" | "mailboxes" | "grants" | "strategies" | "safety"
 
@@ -36,7 +40,34 @@ type EmailDetailData = {
     codes: string[]
 }
 
-function fmtTime(ts: number): string {
+function parseEmailAddr(raw: string): { name: string; email: string } {
+    const s = String(raw || "").trim()
+    if (!s) return { name: "—", email: "" }
+    const m = s.match(/^(.*?)\s*<([^>]+)>$/)
+    if (m) {
+        const name = m[1].replace(/^["']|["']$/g, "").trim()
+        const email = m[2].trim()
+        return { name: name || email, email }
+    }
+    return { name: s, email: s }
+}
+
+function formatRelTime(ts: number): string {
+    if (!ts) return "—"
+    const d = new Date(ts)
+    const now = new Date()
+    const hhmm = d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+    if (d.toDateString() === now.toDateString()) return `今天 ${hhmm}`
+    const yesterday = new Date(now)
+    yesterday.setDate(yesterday.getDate() - 1)
+    if (d.toDateString() === yesterday.toDateString()) return `昨天 ${hhmm}`
+    const mm = String(d.getMonth() + 1).padStart(2, "0")
+    const dd = String(d.getDate()).padStart(2, "0")
+    if (d.getFullYear() === now.getFullYear()) return `${mm}-${dd} ${hhmm}`
+    return `${d.getFullYear()}-${mm}-${dd}`
+}
+
+function fmtFullTime(ts: number): string {
     if (!ts) return "—"
     return new Date(ts).toLocaleString("zh-CN", { hour12: false })
 }
@@ -45,12 +76,14 @@ export function EmailsPage() {
     const auth = getAuth()
     const [activeTab, setActiveTab] = useState<TabKey>("inbox")
     const [baseUrl, setBaseUrl] = useState("")
+    const [mailboxes, setMailboxes] = useState<MailboxInfo[]>([])
     const [quickGrantMailbox, setQuickGrantMailbox] = useState<MailboxInfo | null>(null)
 
     useEffect(() => {
         emailApi.mailboxes({ auth })
             .then((res: any) => {
                 if (res?.data?.base_url) setBaseUrl(res.data.base_url)
+                if (Array.isArray(res?.data?.list)) setMailboxes(res.data.list)
             })
             .catch(() => {})
     }, []) // eslint-disable-line react-hooks/exhaustive-deps
@@ -64,7 +97,7 @@ export function EmailsPage() {
     ]
 
     return (
-        <div className="flex h-[calc(100vh-8rem)] flex-col gap-3">
+        <div className="flex min-h-[calc(100vh-8rem)] flex-col gap-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
                 <div className="flex flex-wrap items-center gap-1">
                     {tabs.map((t) => {
@@ -96,7 +129,7 @@ export function EmailsPage() {
                 )}
             </div>
 
-            {activeTab === "inbox" && <InboxTab auth={auth} />}
+            {activeTab === "inbox" && <InboxTab auth={auth} mailboxes={mailboxes} />}
             {activeTab === "mailboxes" && (
                 <MailboxPoolTab
                     auth={auth}
@@ -120,17 +153,22 @@ export function EmailsPage() {
     )
 }
 
-function InboxTab({ auth }: { auth: string }) {
-    const [accounts, setAccounts] = useState<string[]>([])
-    const [selAccount, setSelAccount] = useState<string>("")
-    const [accFilter, setAccFilter] = useState("")
+function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] }) {
     const [emails, setEmails] = useState<EmailDTO[]>([])
     const [total, setTotal] = useState(0)
     const [page, setPage] = useState(1)
+    const [searchInput, setSearchInput] = useState("")
     const [keyword, setKeyword] = useState("")
-    const [blockedFilter, setBlockedFilter] = useState<"all" | "normal" | "blocked">("normal")
+    const [selTo, setSelTo] = useState("")
+    const [contentFilter, setContentFilter] = useState<"all" | "code" | "links" | "attachments">("all")
+    const [onlyBlocked, setOnlyBlocked] = useState(false)
     const [loading, setLoading] = useState(false)
     const [scanning, setScanning] = useState(false)
+
+    const [selected, setSelected] = useState<Set<string>>(new Set())
+    const [archiving, setArchiving] = useState(false)
+
+    const [detailOpen, setDetailOpen] = useState(false)
     const [selEmailId, setSelEmailId] = useState<string | null>(null)
     const [detail, setDetail] = useState<EmailDetailData | null>(null)
     const [loadingDetail, setLoadingDetail] = useState(false)
@@ -139,24 +177,31 @@ function InboxTab({ auth }: { auth: string }) {
     const [replyOpen, setReplyOpen] = useState(false)
     const [composeOpen, setComposeOpen] = useState(false)
 
-    const loadEmails = async (opts?: { page?: number }) => {
+    useEffect(() => {
+        const t = setTimeout(() => {
+            setKeyword(searchInput.trim())
+            setPage(1)
+        }, 300)
+        return () => clearTimeout(t)
+    }, [searchInput])
+
+    const loadEmails = async (p = page) => {
         setLoading(true)
         try {
-            const blocked = blockedFilter === "all" ? undefined : blockedFilter === "blocked"
             const res: any = await emailApi.list({
-                account: selAccount || undefined,
+                to: selTo || undefined,
                 keyword: keyword || undefined,
-                blocked,
-                page: opts?.page || 1,
-                limit: 30,
+                blocked: onlyBlocked,
+                has_code: contentFilter === "code" || undefined,
+                has_links: contentFilter === "links" || undefined,
+                has_attachments: contentFilter === "attachments" || undefined,
+                page: p,
+                limit: PAGE_SIZE,
                 auth,
             })
             setEmails((res?.data?.list as EmailDTO[]) || [])
-            setTotal(res?.data?.total || 0)
-            setPage(opts?.page || 1)
-            if (Array.isArray(res?.data?.accounts)) {
-                setAccounts(res.data.accounts)
-            }
+            setTotal(Number(res?.data?.total || 0))
+            setPage(p)
         } catch (e: any) {
             toast.error(`加载邮件失败: ${e?.message || ""}`)
         } finally {
@@ -164,14 +209,17 @@ function InboxTab({ auth }: { auth: string }) {
         }
     }
 
-    useEffect(() => { loadEmails({ page: 1 }) }, [selAccount, keyword, blockedFilter]) // eslint-disable-line react-hooks/exhaustive-deps
+    useEffect(() => {
+        setSelected(new Set())
+        loadEmails(1)
+    }, [selTo, keyword, contentFilter, onlyBlocked]) // eslint-disable-line react-hooks/exhaustive-deps
 
     const doScan = async () => {
         setScanning(true)
         try {
             const res: any = await emailApi.scanEmails({ auth })
             toast.success(`扫描完成：检查 ${res?.data?.scanned ?? 0} 封，新入库 ${res?.data?.imported ?? 0} 封`)
-            loadEmails({ page: 1 })
+            loadEmails(1)
         } catch (e: any) {
             toast.error(`扫描失败: ${e?.message || ""}`)
         } finally {
@@ -179,13 +227,14 @@ function InboxTab({ auth }: { auth: string }) {
         }
     }
 
-    const openDetail = async (id: string) => {
-        setSelEmailId(id)
+    const openDetail = async (email: EmailDTO) => {
+        setSelEmailId(email.id)
         setDetail(null)
         setSummary(null)
+        setDetailOpen(true)
         setLoadingDetail(true)
         try {
-            const res: any = await emailApi.detail({ id, auth })
+            const res: any = await emailApi.detail({ id: email.id, auth })
             setDetail(res?.data?.email || null)
         } catch (e: any) {
             toast.error(`加载详情失败: ${e?.message || ""}`)
@@ -198,14 +247,29 @@ function InboxTab({ auth }: { auth: string }) {
         if (!window.confirm("确认归档/删除这封邮件？")) return
         try {
             await emailApi.deleteEmail({ id, auth })
-            toast.success("已归档删除")
-            if (selEmailId === id) {
-                setSelEmailId(null)
-                setDetail(null)
-            }
-            loadEmails({ page })
+            toast.success("已归档")
+            setDetailOpen(false)
+            setSelEmailId(null)
+            setDetail(null)
+            loadEmails(page)
         } catch (e: any) {
-            toast.error(`删除失败: ${e?.message || ""}`)
+            toast.error(`归档失败: ${e?.message || ""}`)
+        }
+    }
+
+    const doArchiveSelected = async () => {
+        const ids = Array.from(selected)
+        if (ids.length === 0 || archiving) return
+        setArchiving(true)
+        try {
+            await Promise.all(ids.map((id) => emailApi.deleteEmail({ id, auth })))
+            toast.success(`已归档 ${ids.length} 封邮件`)
+            setSelected(new Set())
+            loadEmails(page)
+        } catch (e: any) {
+            toast.error(`批量归档失败: ${e?.message || ""}`)
+        } finally {
+            setArchiving(false)
         }
     }
 
@@ -243,131 +307,272 @@ function InboxTab({ auth }: { auth: string }) {
         }
     }
 
-    const copyCode = async (code: string) => {
+    const copyCode = async (code: string, e?: React.MouseEvent) => {
+        e?.stopPropagation()
         try {
             await navigator.clipboard.writeText(code)
-            toast.success(`已复制验证码 ${code}`)
+            toast.success(`验证码 ${code} 已复制`)
         } catch {
             toast.error("复制失败")
         }
     }
 
-    const filteredAccounts = useMemo(() => {
-        const q = accFilter.trim().toLowerCase()
-        return q ? accounts.filter((a) => a.toLowerCase().includes(q)) : accounts
-    }, [accounts, accFilter])
+    const allSelected = emails.length > 0 && emails.every((e) => selected.has(e.id))
+    const toggleSelectAll = () => {
+        if (allSelected) {
+            setSelected(new Set())
+        } else {
+            setSelected(new Set(emails.map((e) => e.id)))
+        }
+    }
+    const toggleSelect = (id: string) => {
+        setSelected((prev) => {
+            const next = new Set(prev)
+            if (next.has(id)) next.delete(id)
+            else next.add(id)
+            return next
+        })
+    }
 
-    const totalPages = Math.max(1, Math.ceil(total / 30))
+    const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
     return (
-        <div className="grid min-h-0 flex-1 gap-4 lg:grid-cols-[220px_minmax(0,1fr)_minmax(0,1.4fr)]">
-            <div className="flex min-h-0 flex-col rounded-lg border bg-card">
-                <div className="space-y-2 border-b p-3">
-                    <div className="flex items-center justify-between">
-                        <span className="text-sm font-medium">收件账号</span>
-                        <div className="flex items-center gap-1">
-                            <Button size="sm" variant="ghost" className="size-7 p-0" onClick={() => setComposeOpen(true)} title="写邮件">
-                                <Send className="size-3.5" />
-                            </Button>
-                            <Button size="sm" variant="ghost" className="size-7 p-0" onClick={doScan} disabled={scanning} title="扫描收件箱">
-                                <RefreshCw className={`size-3.5 ${scanning ? "animate-spin" : ""}`} />
-                            </Button>
-                        </div>
-                    </div>
-                    <Input className="h-8 text-xs" placeholder="搜索账号…" value={accFilter} onChange={(e) => setAccFilter(e.target.value)} />
+        <div className="flex flex-1 flex-col gap-3">
+            {/* 顶部单行筛选栏（对齐线上 Email-Typer 视图） */}
+            <div className="flex flex-wrap items-center gap-2">
+                <div className="relative min-w-52 flex-1">
+                    <Search className="text-muted-foreground absolute left-2.5 top-1/2 size-4 -translate-y-1/2" />
+                    <Input
+                        className="h-9 pl-8 text-sm"
+                        placeholder="搜索发件人 / 收件人 / 主题…"
+                        value={searchInput}
+                        onChange={(e) => setSearchInput(e.target.value)}
+                    />
                 </div>
-                <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                    <button
-                        className={`mb-0.5 w-full rounded-md px-2 py-1.5 text-left text-xs transition ${selAccount === "" ? "bg-primary text-primary-foreground" : "hover:bg-muted text-muted-foreground"}`}
-                        onClick={() => setSelAccount("")}
+
+                <select
+                    className="border-input bg-background h-9 min-w-48 max-w-xs rounded-md border px-2.5 text-sm"
+                    value={selTo}
+                    onChange={(e) => setSelTo(e.target.value)}
+                >
+                    <option value="">全部收件邮箱</option>
+                    {mailboxes.map((m) => (
+                        <option key={m.id} value={m.address}>
+                            {m.address}{m.note ? ` · ${m.note}` : m.name && m.name !== m.address ? ` · ${m.name}` : ""}
+                        </option>
+                    ))}
+                </select>
+
+                <select
+                    className="border-input bg-background h-9 w-32 rounded-md border px-2.5 text-sm"
+                    value={contentFilter}
+                    onChange={(e) => setContentFilter(e.target.value as any)}
+                >
+                    <option value="all">全部内容</option>
+                    <option value="code">携带验证码</option>
+                    <option value="links">携带链接</option>
+                    <option value="attachments">携带附件</option>
+                </select>
+
+                <div className="ml-auto flex items-center gap-1.5">
+                    <Button
+                        size="sm"
+                        variant={onlyBlocked ? "destructive" : "outline"}
+                        className="h-9 gap-1.5 text-xs"
+                        onClick={() => setOnlyBlocked((v) => !v)}
+                        title="切换查看已拦截邮件"
                     >
-                        全部邮件
-                    </button>
-                    {filteredAccounts.map((a) => (
-                        <button
-                            key={a}
-                            className={`mb-0.5 w-full truncate rounded-md px-2 py-1.5 text-left text-xs transition ${selAccount === a ? "bg-primary text-primary-foreground" : "hover:bg-muted"}`}
-                            onClick={() => setSelAccount(a)}
-                            title={a}
-                        >
-                            {a}
-                        </button>
-                    ))}
-                    {filteredAccounts.length === 0 && (
-                        <p className="text-muted-foreground p-2 text-xs">无账号（未配置或加载失败）</p>
-                    )}
+                        <ShieldAlert className="size-3.5" />
+                        {onlyBlocked ? "返回收件箱" : "已拦截"}
+                    </Button>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-9 gap-1.5 text-xs"
+                        onClick={() => setComposeOpen(true)}
+                    >
+                        <Send className="size-3.5" />
+                        写邮件
+                    </Button>
+                    <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-9"
+                        onClick={doScan}
+                        disabled={scanning}
+                        title="扫描入库新邮件"
+                    >
+                        <Inbox className={`size-4 ${scanning ? "animate-pulse" : ""}`} />
+                    </Button>
+                    <Button
+                        size="icon"
+                        variant="ghost"
+                        className="size-9"
+                        onClick={() => loadEmails(page)}
+                        disabled={loading}
+                        title="刷新"
+                    >
+                        <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
+                    </Button>
                 </div>
             </div>
 
-            <div className="flex min-h-0 flex-col rounded-lg border bg-card">
-                <div className="space-y-2 border-b p-3">
-                    <div className="flex items-center gap-2">
-                        <div className="relative flex-1">
-                            <Search className="text-muted-foreground absolute left-2 top-1/2 size-3.5 -translate-y-1/2" />
-                            <Input className="h-8 pl-7 text-xs" placeholder="搜索主题 / 发件人 / 收件人…" value={keyword} onChange={(e) => setKeyword(e.target.value)} />
-                        </div>
-                        <select
-                            className="h-8 rounded-md border bg-background px-1.5 text-[11px]"
-                            value={blockedFilter}
-                            onChange={(e) => setBlockedFilter(e.target.value as any)}
-                        >
-                            <option value="normal">正常邮件</option>
-                            <option value="all">含拦截</option>
-                            <option value="blocked">仅拦截</option>
-                        </select>
-                        <span className="text-muted-foreground shrink-0 text-[10px]">{total} 封</span>
-                    </div>
-                </div>
-                <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
-                    {loading && (
-                        <div className="text-muted-foreground flex items-center justify-center gap-1 p-4 text-xs">
-                            <Loader2 className="size-3.5 animate-spin" /> 加载中…
-                        </div>
-                    )}
-                    {!loading && emails.length === 0 && <p className="text-muted-foreground p-3 text-xs">暂无邮件</p>}
-                    {emails.map((e) => (
-                        <button
-                            key={e.id}
-                            className={`mb-0.5 w-full rounded-md border p-2 text-left transition ${selEmailId === e.id ? "border-primary bg-primary/5" : "border-transparent hover:bg-muted/50"}`}
-                            onClick={() => openDetail(e.id)}
-                        >
-                            <div className="flex items-center justify-between gap-2">
-                                <span className="truncate text-xs font-medium">
-                                    {e.blocked && <Badge variant="destructive" className="mr-1 px-1 py-0 text-[9px]">拦截</Badge>}
-                                    {e.subject || "（无主题）"}
-                                </span>
-                                <span className="text-muted-foreground shrink-0 text-[10px]">{fmtTime(e.time).slice(5, 16)}</span>
-                            </div>
-                            <div className="text-muted-foreground mt-0.5 flex items-center gap-1 text-[11px]">
-                                <span className="truncate">{e.from}</span>
-                                {e.has_attachments && <Paperclip className="size-2.5 shrink-0" />}
-                            </div>
-                        </button>
-                    ))}
-                </div>
-                <div className="flex items-center justify-between border-t p-2 text-xs">
-                    <Button size="sm" variant="ghost" disabled={page <= 1 || loading} onClick={() => loadEmails({ page: page - 1 })}>上一页</Button>
-                    <span className="text-muted-foreground">{page} / {totalPages}</span>
-                    <Button size="sm" variant="ghost" disabled={page >= totalPages || loading} onClick={() => loadEmails({ page: page + 1 })}>下一页</Button>
+            {/* 全宽表格（对齐线上 InboxTable） */}
+            <div className={`rounded-lg border bg-card shadow-xs transition-opacity ${loading ? "opacity-60" : ""}`}>
+                <Table className="min-w-[820px] table-fixed">
+                    <TableHeader>
+                        <TableRow>
+                            <TableHead className="h-11 w-12 pl-4">
+                                <input
+                                    type="checkbox"
+                                    className="accent-primary size-4 cursor-pointer"
+                                    checked={allSelected}
+                                    onChange={toggleSelectAll}
+                                />
+                            </TableHead>
+                            <TableHead className="h-11 w-52">发件人</TableHead>
+                            <TableHead className="h-11 w-52">收件人</TableHead>
+                            <TableHead className="h-11">主题</TableHead>
+                            <TableHead className="h-11 w-48">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span>时间</span>
+                                    {selected.size > 0 && (
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 gap-1 px-2 text-xs"
+                                            disabled={archiving}
+                                            onClick={doArchiveSelected}
+                                        >
+                                            <Archive className="size-3" />
+                                            归档 ({selected.size})
+                                        </Button>
+                                    )}
+                                </div>
+                            </TableHead>
+                        </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                        {!loading && emails.length === 0 ? (
+                            <TableRow>
+                                <TableCell colSpan={5} className="text-muted-foreground h-28 text-center text-sm">
+                                    暂无邮件
+                                </TableCell>
+                            </TableRow>
+                        ) : (
+                            emails.map((email) => {
+                                const fromInfo = parseEmailAddr(email.from)
+                                const toInfo = parseEmailAddr(email.to)
+                                const codes = email.codes || []
+                                return (
+                                    <TableRow
+                                        key={email.id}
+                                        className="cursor-pointer"
+                                        onClick={() => openDetail(email)}
+                                    >
+                                        <TableCell className="w-12 pl-4" onClick={(e) => e.stopPropagation()}>
+                                            <input
+                                                type="checkbox"
+                                                className="accent-primary size-4 cursor-pointer"
+                                                checked={selected.has(email.id)}
+                                                onChange={() => toggleSelect(email.id)}
+                                            />
+                                        </TableCell>
+                                        <TableCell>
+                                            <div className="overflow-hidden">
+                                                <div className="h-5 truncate text-sm font-medium" title={fromInfo.name}>
+                                                    {fromInfo.name}
+                                                </div>
+                                                <div className="text-muted-foreground h-4 truncate text-xs" title={fromInfo.email}>
+                                                    {fromInfo.email}
+                                                </div>
+                                            </div>
+                                        </TableCell>
+                                        <TableCell>
+                                            <div className="overflow-hidden">
+                                                <div className="h-5 truncate text-sm" title={toInfo.name}>
+                                                    {toInfo.name}
+                                                </div>
+                                                <div className="text-muted-foreground h-4 truncate text-xs" title={toInfo.email}>
+                                                    {toInfo.email}
+                                                </div>
+                                            </div>
+                                        </TableCell>
+                                        <TableCell>
+                                            <div className="flex h-5 min-w-0 items-center gap-1.5">
+                                                {email.blocked && (
+                                                    <Badge variant="destructive" className="shrink-0 px-1.5 py-0 text-[10px]">
+                                                        拦截
+                                                    </Badge>
+                                                )}
+                                                <span className="truncate text-sm" title={email.subject}>
+                                                    {email.subject || "（无主题）"}
+                                                </span>
+                                                {email.has_attachments && (
+                                                    <Paperclip className="text-muted-foreground size-3.5 shrink-0" />
+                                                )}
+                                            </div>
+                                            <div className="mt-1 flex h-5 flex-wrap gap-1">
+                                                {codes.map((code) => (
+                                                    <button
+                                                        key={code}
+                                                        type="button"
+                                                        title="点击复制验证码"
+                                                        className="bg-primary/10 text-primary hover:bg-primary/20 cursor-pointer rounded px-1.5 py-0.5 font-mono text-xs font-semibold tracking-wider transition-colors"
+                                                        onClick={(e) => copyCode(code, e)}
+                                                    >
+                                                        {code}
+                                                    </button>
+                                                ))}
+                                            </div>
+                                        </TableCell>
+                                        <TableCell className="text-muted-foreground whitespace-nowrap text-sm">
+                                            {formatRelTime(email.time)}
+                                        </TableCell>
+                                    </TableRow>
+                                )
+                            })
+                        )}
+                    </TableBody>
+                </Table>
+            </div>
+
+            {/* 底部分页 */}
+            <div className="flex items-center justify-between text-sm">
+                <span className="text-muted-foreground">共 {total} 封</span>
+                <div className="flex items-center gap-2">
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={page <= 1 || loading}
+                        onClick={() => loadEmails(page - 1)}
+                    >
+                        上一页
+                    </Button>
+                    <span className="text-muted-foreground text-xs">
+                        {page} / {totalPages}
+                    </span>
+                    <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={page >= totalPages || loading}
+                        onClick={() => loadEmails(page + 1)}
+                    >
+                        下一页
+                    </Button>
                 </div>
             </div>
 
-            <div className="flex min-h-0 flex-col rounded-lg border bg-card">
-                {!selEmailId ? (
-                    <div className="text-muted-foreground flex flex-1 flex-col items-center justify-center gap-2 text-sm">
-                        <MailPlus className="size-5 opacity-60" />
-                        点击中间列表查看邮件
-                    </div>
-                ) : loadingDetail || !detail ? (
-                    <div className="text-muted-foreground flex flex-1 items-center justify-center gap-1 text-xs">
-                        <Loader2 className="size-3.5 animate-spin" /> 加载中…
-                    </div>
-                ) : (
-                    <>
-                        <div className="space-y-2 border-b p-3">
-                            <div className="flex items-start justify-between gap-2">
-                                <h3 className="text-sm font-semibold">{detail.subject || "（无主题）"}</h3>
-                                <div className="flex shrink-0 items-center gap-1">
+            {/* 宽敞的邮件详情弹窗（支持 AI 摘要、回复、附件与验证码复制） */}
+            <Dialog open={detailOpen} onOpenChange={(v) => { if (!v) setDetailOpen(false) }}>
+                <DialogContent className="flex max-h-[88vh] max-w-4xl flex-col">
+                    <DialogHeader>
+                        <div className="flex flex-wrap items-start justify-between gap-2 pr-6">
+                            <DialogTitle className="text-base leading-snug">
+                                {detail?.subject || "邮件详情"}
+                            </DialogTitle>
+                            {detail && (
+                                <div className="flex shrink-0 items-center gap-1.5">
                                     <Button size="sm" variant="outline" onClick={doSummarize} disabled={summarizing}>
                                         {summarizing ? <Loader2 className="mr-1 size-3 animate-spin" /> : <ScanSearch className="mr-1 size-3" />}
                                         AI 摘要
@@ -385,41 +590,56 @@ function InboxTab({ auth }: { auth: string }) {
                                         <Trash2 className="size-3.5" />
                                     </Button>
                                 </div>
+                            )}
+                        </div>
+                        {detail && (
+                            <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
+                                <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">发件</Badge>{detail.from}</span>
+                                <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">收件</Badge>{detail.to}</span>
+                                <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">时间</Badge>{fmtFullTime(detail.time)}</span>
                             </div>
-                            <div className="text-muted-foreground grid grid-cols-[40px_1fr] gap-x-2 gap-y-0.5 text-xs">
-                                <span>发件</span><span className="truncate">{detail.from}</span>
-                                <span>收件</span><span className="truncate">{detail.to}</span>
-                                <span>时间</span><span>{fmtTime(detail.time)}</span>
-                            </div>
+                        )}
+                    </DialogHeader>
+
+                    {loadingDetail || !detail ? (
+                        <div className="text-muted-foreground flex h-48 items-center justify-center gap-1.5 text-sm">
+                            <Loader2 className="size-4 animate-spin" /> 加载邮件正文…
+                        </div>
+                    ) : (
+                        <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto">
                             {detail.codes && detail.codes.length > 0 && (
-                                <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                                    <span className="text-muted-foreground text-[11px]">验证码：</span>
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="text-muted-foreground text-xs">验证码：</span>
                                     {detail.codes.map((c) => (
                                         <button
                                             key={c}
                                             type="button"
                                             onClick={() => copyCode(c)}
-                                            className="inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 px-2 py-0.5 font-mono text-xs font-semibold text-emerald-700 hover:bg-emerald-100"
-                                            title="点击复制"
+                                            className="bg-primary/10 text-primary hover:bg-primary/20 inline-flex cursor-pointer items-center gap-1 rounded px-2 py-0.5 font-mono text-xs font-semibold"
                                         >
-                                            {c} <Copy className="size-2.5" />
+                                            {c} <Copy className="size-3" />
                                         </button>
                                     ))}
                                 </div>
                             )}
                             {summary && (
-                                <div className="rounded-md border bg-muted/30 p-2 text-xs">
-                                    <Badge variant="outline" className="mr-1 px-1 text-[9px]">{summary.intent}</Badge>
+                                <div className="rounded-md border bg-muted/40 p-2.5 text-xs">
+                                    <Badge variant="outline" className="mr-1.5 px-1.5 text-[10px]">{summary.intent}</Badge>
                                     {summary.summary}
                                 </div>
                             )}
-                        </div>
-                        <div className="min-h-0 flex-1 overflow-y-auto p-3">
                             {detail.attachments && detail.attachments.length > 0 && (
-                                <div className="mb-3 flex flex-wrap gap-1">
+                                <div className="flex flex-wrap gap-1.5">
                                     {detail.attachments.map((a, i) => (
-                                        <Button key={i} size="sm" variant="outline" className="h-7 text-[11px]" onClick={() => downloadAttachment(a.index ?? i, a.filename || a.name || `attachment_${i}`)}>
-                                            <Download className="mr-1 size-3" />{a.filename || a.name || `附件${i + 1}`}
+                                        <Button
+                                            key={i}
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 text-xs"
+                                            onClick={() => downloadAttachment(a.index ?? i, a.filename || a.name || `attachment_${i}`)}
+                                        >
+                                            <Download className="mr-1 size-3" />
+                                            {a.filename || a.name || `附件${i + 1}`}
                                         </Button>
                                     ))}
                                 </div>
@@ -427,19 +647,21 @@ function InboxTab({ auth }: { auth: string }) {
                             {detail.html ? (
                                 <iframe
                                     title="email-html"
-                                    className="h-full min-h-[300px] w-full rounded-md border bg-white"
+                                    className="min-h-[420px] w-full flex-1 rounded-md border bg-white"
                                     sandbox=""
                                     srcDoc={detail.html}
                                 />
                             ) : (
-                                <pre className="whitespace-pre-wrap break-words text-xs">{detail.text || "（空邮件）"}</pre>
+                                <pre className="bg-muted/20 min-h-[240px] whitespace-pre-wrap break-words rounded-md border p-3 text-xs leading-relaxed">
+                                    {detail.text || "（空邮件）"}
+                                </pre>
                             )}
                         </div>
-                        <ReplyDialog open={replyOpen} onClose={() => setReplyOpen(false)} detail={detail} auth={auth} onSent={() => {}} />
-                    </>
-                )}
-            </div>
+                    )}
+                </DialogContent>
+            </Dialog>
 
+            <ReplyDialog open={replyOpen} onClose={() => setReplyOpen(false)} detail={detail} auth={auth} onSent={() => {}} />
             <ReplyDialog open={composeOpen} onClose={() => setComposeOpen(false)} detail={null} auth={auth} onSent={() => {}} />
         </div>
     )

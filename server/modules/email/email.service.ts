@@ -108,7 +108,17 @@ export async function scanEmails(): Promise<{ scanned: number; imported: number 
     return emailClient.scanEmails();
 }
 
-export async function listEmails(opts: { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number }): Promise<{
+export async function listEmails(opts: {
+    account?: string;
+    to?: string;
+    keyword?: string;
+    blocked?: boolean;
+    has_code?: boolean;
+    has_links?: boolean;
+    has_attachments?: boolean;
+    page?: number;
+    limit?: number;
+}): Promise<{
     list: EmailDTO[];
     total: number;
     accounts: string[];

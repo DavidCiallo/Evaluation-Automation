@@ -100,10 +100,14 @@ async function scanEmails() {
 async function list(request: any) {
     return svc.listEmails({
         account: request.account || undefined,
+        to: request.to || undefined,
         keyword: request.keyword || undefined,
         blocked: typeof request.blocked === "boolean" ? request.blocked : undefined,
+        has_code: request.has_code === true ? true : undefined,
+        has_links: request.has_links === true ? true : undefined,
+        has_attachments: request.has_attachments === true ? true : undefined,
         page: Number(request.page || 1),
-        limit: Math.min(Number(request.limit || 30), 100),
+        limit: Math.min(Number(request.limit || 20), 100),
     });
 }
 

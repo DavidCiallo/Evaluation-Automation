@@ -18,6 +18,7 @@ export interface EmailListItem {
     blocked: boolean;
     blocked_by: string;
     source: string;
+    codes: string[];
 }
 
 export interface EmailDetail extends EmailListItem {
@@ -146,13 +147,27 @@ class EmailClient {
         return d?.accounts || [];
     }
 
-    async listEmails(opts?: { account?: string; keyword?: string; blocked?: boolean; page?: number; limit?: number }): Promise<{ list: EmailListItem[]; total: number; accounts: string[] }> {
+    async listEmails(opts?: {
+        account?: string;
+        to?: string;
+        keyword?: string;
+        blocked?: boolean;
+        has_code?: boolean;
+        has_links?: boolean;
+        has_attachments?: boolean;
+        page?: number;
+        limit?: number;
+    }): Promise<{ list: EmailListItem[]; total: number; accounts: string[] }> {
         const limit = Math.min(Math.max(Number(opts?.limit || 30), 1), 200);
         const page = Math.max(Number(opts?.page || 1), 1);
         const body: Record<string, any> = { limit, offset: (page - 1) * limit };
         if (opts?.account) body.account_id = opts.account;
+        if (opts?.to) body.to = opts.to;
         if (opts?.keyword) body.q = opts.keyword;
         if (opts?.blocked !== undefined) body.blocked = opts.blocked;
+        if (opts?.has_code) body.has_code = true;
+        if (opts?.has_links) body.has_links = true;
+        if (opts?.has_attachments) body.has_attachments = true;
         const d = await this.post<any>("/api/email/list", body);
         const list: EmailListItem[] = (d?.list || []).map((x: any) => ({
             id: String(x.id),
@@ -166,6 +181,7 @@ class EmailClient {
             blocked: Number(x.blocked || 0) === 1 || x.blocked === true,
             blocked_by: String(x.blocked_by || ""),
             source: String(x.source || ""),
+            codes: Array.isArray(x.codes) ? x.codes.map(String) : [],
         }));
         return { list, total: Number(d?.total || 0), accounts: d?.accounts || [] };
     }
