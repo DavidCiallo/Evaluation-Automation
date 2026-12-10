@@ -1,9 +1,13 @@
 import type {
+    MikeSyncBatchInput,
+    MikeSyncBatchResult,
+    MikeWatermarkEntry,
     SurveyFieldEntity,
     SurveyFieldType,
     SurveyFormBrief,
     SurveyGroupedRecord,
     SurveyHistoryResult,
+    SurveyNoteEntry,
     SurveyRadioEntity,
 } from "./survey.entity";
 
@@ -137,5 +141,25 @@ export const surveyRoutes = {
         path: "/record-delete",
         request: {} as { item_id: string; auth?: string },
         response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
+    recordNoteAdd: {
+        path: "/record-note-add",
+        request: {} as { item_id: string; content: string; author?: string; auth?: string },
+        response: {} as { success: boolean; data?: { notes: SurveyNoteEntry[] }; message?: string },
+    },
+    recordNoteDelete: {
+        path: "/record-note-delete",
+        request: {} as { item_id: string; note_id: string; auth?: string },
+        response: {} as { success: boolean; data?: { notes: SurveyNoteEntry[] }; message?: string },
+    },
+    mikeWatermarks: {
+        path: "/mike-watermarks",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { forms: Record<string, MikeWatermarkEntry> }; message?: string },
+    },
+    mikeSync: {
+        path: "/mike-sync",
+        request: {} as MikeSyncBatchInput & { auth?: string },
+        response: {} as { success: boolean; data?: MikeSyncBatchResult; message?: string },
     },
 } as const;

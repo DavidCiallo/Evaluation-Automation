@@ -134,6 +134,42 @@ async function recordDelete(req: any) {
     return { ok: true };
 }
 
+async function recordNoteAdd(req: any) {
+    if (!req?.item_id || !req?.content) throw "item_id and content are required";
+    const notes = await svc.addRecordNote({
+        item_id: String(req.item_id),
+        content: String(req.content),
+        author: req?.author ? String(req.author) : undefined,
+    });
+    return { notes };
+}
+
+async function recordNoteDelete(req: any) {
+    if (!req?.item_id || !req?.note_id) throw "item_id and note_id are required";
+    const notes = await svc.deleteRecordNote({
+        item_id: String(req.item_id),
+        note_id: String(req.note_id),
+    });
+    return { notes };
+}
+
+async function mikeWatermarks() {
+    return svc.getMikeWatermarks();
+}
+
+async function mikeSync(req: any) {
+    if (!req?.mike_form_id || !req?.form_name) throw "mike_form_id and form_name are required";
+    return svc.syncMikeBatch({
+        mike_form_id: String(req.mike_form_id),
+        form_name: String(req.form_name),
+        mike_total_count: req.mike_total_count != null ? Number(req.mike_total_count) : undefined,
+        mike_last_submit_at: req.mike_last_submit_at != null ? String(req.mike_last_submit_at) : undefined,
+        fields: Array.isArray(req.fields) ? req.fields : [],
+        submissions: Array.isArray(req.submissions) ? req.submissions : [],
+        update_watermark: req.update_watermark !== false,
+    });
+}
+
 export const surveyMount = {
     routes: surveyRoutes,
     handlers: {
@@ -154,5 +190,9 @@ export const surveyMount = {
         radioDelete,
         recordList,
         recordDelete,
+        recordNoteAdd,
+        recordNoteDelete,
+        mikeWatermarks,
+        mikeSync,
     },
 };

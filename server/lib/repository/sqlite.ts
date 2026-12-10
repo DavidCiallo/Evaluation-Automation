@@ -38,6 +38,16 @@ const COLLECTION_INDEXES: Record<string, string[]> = {
     c_surveysetting: ["key"],
 };
 
+export function getSqliteDb(): Database {
+    return getDb();
+}
+
+export function ensureSqliteTable(collection: string): string {
+    const t = tableName(collection);
+    ensureTable(t);
+    return t;
+}
+
 function getDb(): Database {
     if (db) return db;
     const dir = path.dirname(DB_PATH);

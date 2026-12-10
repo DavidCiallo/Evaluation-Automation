@@ -2,14 +2,19 @@ import fs from "fs";
 import path from "path";
 import { nanoid } from "nanoid";
 import Repository from "../../lib/repository";
+import { ensureSqliteTable, getSqliteDb } from "../../lib/repository/sqlite";
 import { codeGenerate } from "../../methods/crypto";
 import { maybeSamePerson } from "../../lib/name-match";
 import type {
+    MikeSyncBatchInput,
+    MikeSyncBatchResult,
+    MikeWatermarkEntry,
     SurveyFieldEntity,
     SurveyFieldType,
     SurveyFormBrief,
     SurveyGroupedRecord,
     SurveyHistoryResult,
+    SurveyNoteEntry,
     SurveyRadioEntity,
     SurveyRecordEntity,
     SurveySettingEntity,
@@ -88,38 +93,48 @@ export async function getFirstFieldId(formName: string): Promise<string | null> 
 }
 
 export async function getFormBriefList(): Promise<SurveyFormBrief[]> {
-    const [allFields, allRecords] = await Promise.all([
-        fieldRepo.find({}, { limit: 5000 }),
-        recordRepo.find({}, { limit: 50000 }),
-    ]);
+    ensureSqliteTable("SurveyField");
+    ensureSqliteTable("SurveyRecord");
+    const db = getSqliteDb();
 
+    const allFields = await fieldRepo.find({}, { limit: 10000 });
     const formMap = new Map<
         string,
-        { fields: SurveyFieldEntity[]; items: Set<string>; lastSubmit: number }
+        { fields: SurveyFieldEntity[]; recordsNum: number; lastSubmit: number }
     >();
-    const fieldToForm = new Map<string, string>();
 
     for (const f of allFields) {
         const name = String(f.form_name || "").trim();
         if (!name) continue;
-        fieldToForm.set(f.id, name);
         let entry = formMap.get(name);
         if (!entry) {
-            entry = { fields: [], items: new Set(), lastSubmit: 0 };
+            entry = { fields: [], recordsNum: 0, lastSubmit: 0 };
             formMap.set(name, entry);
         }
         entry.fields.push(f);
     }
 
-    for (const r of allRecords) {
-        if (r.field_id === RECORD_NOTE_FIELD_ID) continue;
-        const formName = fieldToForm.get(r.field_id);
-        if (!formName) continue;
-        const entry = formMap.get(formName);
-        if (!entry) continue;
-        entry.items.add(r.item_id);
-        const t = r.update_time || r.create_time || 0;
-        if (t > entry.lastSubmit) entry.lastSubmit = t;
+    const stats = db
+        .query(
+            `SELECT json_extract(f.data, '$.form_name') AS form_name,
+                    COUNT(DISTINCT json_extract(r.data, '$.item_id')) AS records_num,
+                    MAX(COALESCE(r.update_time, r.create_time, 0)) AS last_submit
+             FROM c_surveyrecord r
+             JOIN c_surveyfield f ON f.id = json_extract(r.data, '$.field_id')
+             WHERE r.delete_time IS NULL
+               AND f.delete_time IS NULL
+               AND json_extract(r.data, '$.field_id') != ?
+             GROUP BY json_extract(f.data, '$.form_name')`,
+        )
+        .all(RECORD_NOTE_FIELD_ID) as Array<{ form_name: string | null; records_num: number; last_submit: number }>;
+
+    for (const s of stats) {
+        const name = String(s.form_name || "").trim();
+        const entry = formMap.get(name);
+        if (entry) {
+            entry.recordsNum = Number(s.records_num || 0);
+            entry.lastSubmit = Number(s.last_submit || 0);
+        }
     }
 
     const out: SurveyFormBrief[] = [];
@@ -127,12 +142,13 @@ export async function getFormBriefList(): Promise<SurveyFormBrief[]> {
         entry.fields.sort((a, b) => (a.position || 0) - (b.position || 0));
         out.push({
             form_name,
-            records_num: entry.items.size,
+            records_num: entry.recordsNum,
             last_submit: entry.lastSubmit,
             first_field_id: entry.fields[0]?.id || null,
             field_count: entry.fields.length,
         });
     }
+    out.sort((a, b) => (b.last_submit || 0) - (a.last_submit || 0));
     return out;
 }
 
@@ -475,56 +491,459 @@ export async function recordComplete(input: { item_id: string; code: string }): 
     return { submitted: true };
 }
 
+function extractNoteEntries(row?: SurveyRecordEntity | null): SurveyNoteEntry[] {
+    if (!row) return [];
+    if (Array.isArray(row.notes) && row.notes.length > 0) {
+        return [...row.notes].sort((a, b) => (b.create_time || 0) - (a.create_time || 0));
+    }
+    const legacy = String(row.note || row.field_value || "").trim();
+    if (legacy) {
+        return [
+            {
+                id: "legacy",
+                content: legacy,
+                author: "",
+                create_time: row.update_time || row.create_time || 0,
+            },
+        ];
+    }
+    return [];
+}
+
+export async function addRecordNote(input: {
+    item_id: string;
+    content: string;
+    author?: string;
+    author_email?: string;
+}): Promise<SurveyNoteEntry[]> {
+    const item_id = String(input.item_id || "").trim();
+    const content = String(input.content || "").trim();
+    if (!item_id || !content) throw "item_id 与备注内容不能为空";
+
+    const existing = await recordRepo.findOne({ item_id, field_id: RECORD_NOTE_FIELD_ID });
+    const now = Date.now();
+    const entry: SurveyNoteEntry = {
+        id: nanoid(8),
+        content,
+        author: input.author || "管理员",
+        author_email: input.author_email || "",
+        create_time: now,
+    };
+
+    if (existing) {
+        const list = [entry, ...extractNoteEntries(existing)];
+        await recordRepo.update(
+            { id: existing.id },
+            { field_value: content, note: content, notes: list },
+        );
+        return list;
+    }
+
+    await recordRepo.insert({
+        id: nanoid(8),
+        item_id,
+        field_id: RECORD_NOTE_FIELD_ID,
+        field_value: content,
+        note: content,
+        notes: [entry],
+        create_time: now,
+        update_time: now,
+        delete_time: null,
+    });
+    return [entry];
+}
+
+export async function deleteRecordNote(input: {
+    item_id: string;
+    note_id: string;
+}): Promise<SurveyNoteEntry[]> {
+    const item_id = String(input.item_id || "").trim();
+    const note_id = String(input.note_id || "").trim();
+    if (!item_id || !note_id) throw "参数错误";
+
+    const existing = await recordRepo.findOne({ item_id, field_id: RECORD_NOTE_FIELD_ID });
+    if (!existing) return [];
+    const kept = extractNoteEntries(existing).filter((n) => n.id !== note_id);
+    const latest = kept[0]?.content || "";
+    await recordRepo.update(
+        { id: existing.id },
+        { field_value: latest, note: latest, notes: kept },
+    );
+    return kept;
+}
+
 export async function getAllRecords(input: {
     form_name: string;
     page?: number;
     page_size?: number;
     search?: string;
 }): Promise<{ records: SurveyGroupedRecord[]; fields: SurveyFieldEntity[]; total: number }> {
+    ensureSqliteTable("SurveyField");
+    ensureSqliteTable("SurveyRecord");
+    const db = getSqliteDb();
+
     const fields = await getFieldList(input.form_name);
-    const fieldIds = new Set(fields.map((f) => f.id));
-    if (fieldIds.size === 0) return { records: [], fields: [], total: 0 };
+    const fieldIds = fields.map((f) => f.id);
+    if (fieldIds.length === 0) return { records: [], fields: [], total: 0 };
 
-    const radioLabelMap = new Map<string, string>();
-    for (const f of fields) {
-        for (const r of f.radios || []) radioLabelMap.set(r.id, r.radio_name);
-    }
-
-    const allRows = await recordRepo.find({}, { limit: 50000 });
-    const groups = new Map<string, SurveyRecordEntity[]>();
-    for (const row of allRows) {
-        if (!fieldIds.has(row.field_id)) continue;
-        const arr = groups.get(row.item_id) || [];
-        arr.push(row);
-        groups.set(row.item_id, arr);
-    }
-
-    const needle = String(input.search || "").trim().toLowerCase();
-    const items: SurveyGroupedRecord[] = [];
-    for (const [item_id, data] of groups.entries()) {
-        data.sort((a, b) => (b.update_time || b.create_time || 0) - (a.update_time || a.create_time || 0));
-        const submit_time = data[0]?.update_time || data[0]?.create_time || 0;
-        if (needle) {
-            const matched =
-                item_id.toLowerCase().includes(needle) ||
-                data.some((d) => {
-                    const raw = String(d.field_value ?? "");
-                    const resolved = radioLabelMap.get(raw) || raw;
-                    return raw.toLowerCase().includes(needle) || resolved.toLowerCase().includes(needle);
-                });
-            if (!matched) continue;
-        }
-        items.push({ item_id, code: codeGenerate(item_id), submit_time, data });
-    }
-
-    items.sort((a, b) => b.submit_time - a.submit_time);
+    const ph = fieldIds.map(() => "?").join(",");
     const page = Math.max(1, Number(input.page || 1));
     const pageSize = Math.max(1, Math.min(100, Number(input.page_size || 10)));
-    const start = (page - 1) * pageSize;
+    const offset = (page - 1) * pageSize;
+    const needle = String(input.search || "").trim().toLowerCase();
+
+    let total = 0;
+    let pageItems: Array<{ item_id: string; submit_time: number }> = [];
+
+    if (!needle) {
+        const cntRow = db
+            .query(
+                `SELECT COUNT(DISTINCT json_extract(data, '$.item_id')) AS total
+                 FROM c_surveyrecord
+                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})`,
+            )
+            .get(...fieldIds) as { total: number } | null;
+        total = Number(cntRow?.total || 0);
+        if (total === 0) return { records: [], fields, total: 0 };
+
+        pageItems = db
+            .query(
+                `SELECT json_extract(data, '$.item_id') AS item_id,
+                        MAX(COALESCE(update_time, create_time, 0)) AS submit_time
+                 FROM c_surveyrecord
+                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})
+                 GROUP BY json_extract(data, '$.item_id')
+                 ORDER BY submit_time DESC
+                 LIMIT ? OFFSET ?`,
+            )
+            .all(...fieldIds, pageSize, offset) as Array<{ item_id: string; submit_time: number }>;
+    } else {
+        // 找出匹配 radio 名称对应的 radio_id，支持按选项中文搜索
+        const matchedRadioIds: string[] = [];
+        for (const f of fields) {
+            for (const r of f.radios || []) {
+                if (r.radio_name.toLowerCase().includes(needle)) matchedRadioIds.push(r.id);
+            }
+        }
+        const likePat = `%${needle}%`;
+        const radioConds = matchedRadioIds.map(() => `LOWER(CAST(json_extract(data, '$.field_value') AS TEXT)) LIKE ?`);
+        const radioArgs = matchedRadioIds.map((id) => `%${id.toLowerCase()}%`);
+
+        const matchedRows = db
+            .query(
+                `SELECT DISTINCT json_extract(data, '$.item_id') AS item_id
+                 FROM c_surveyrecord
+                 WHERE delete_time IS NULL
+                   AND json_extract(data, '$.field_id') IN (${ph}, ?)
+                   AND (
+                       LOWER(json_extract(data, '$.item_id')) LIKE ?
+                       OR LOWER(CAST(json_extract(data, '$.field_value') AS TEXT)) LIKE ?
+                       OR LOWER(COALESCE(CAST(json_extract(data, '$.notes') AS TEXT), '')) LIKE ?
+                       ${radioConds.length > 0 ? "OR " + radioConds.join(" OR ") : ""}
+                   )`,
+            )
+            .all(...fieldIds, RECORD_NOTE_FIELD_ID, likePat, likePat, likePat, ...radioArgs) as Array<{ item_id: string }>;
+
+        const matchedSet = matchedRows.map((r) => r.item_id).filter(Boolean);
+        if (matchedSet.length === 0) return { records: [], fields, total: 0 };
+
+        // 限制只返回属于当前表单的 item_id（避免仅命中 __record_note__ 却属于其他表单）
+        const itemPh = matchedSet.map(() => "?").join(",");
+        const allMatched = db
+            .query(
+                `SELECT json_extract(data, '$.item_id') AS item_id,
+                        MAX(COALESCE(update_time, create_time, 0)) AS submit_time
+                 FROM c_surveyrecord
+                 WHERE delete_time IS NULL
+                   AND json_extract(data, '$.field_id') IN (${ph})
+                   AND json_extract(data, '$.item_id') IN (${itemPh})
+                 GROUP BY json_extract(data, '$.item_id')
+                 ORDER BY submit_time DESC`,
+            )
+            .all(...fieldIds, ...matchedSet) as Array<{ item_id: string; submit_time: number }>;
+
+        total = allMatched.length;
+        pageItems = allMatched.slice(offset, offset + pageSize);
+    }
+
+    if (pageItems.length === 0) return { records: [], fields, total };
+
+    const ids = pageItems.map((x) => x.item_id);
+    const idPh = ids.map(() => "?").join(",");
+    const rawRows = db
+        .query(
+            `SELECT id, data, create_time, update_time, delete_time
+             FROM c_surveyrecord
+             WHERE delete_time IS NULL
+               AND json_extract(data, '$.item_id') IN (${idPh})`,
+        )
+        .all(...ids) as Array<{
+            id: string;
+            data: string;
+            create_time: number | null;
+            update_time: number | null;
+            delete_time: number | null;
+        }>;
+
+    const fieldIdSet = new Set(fieldIds);
+    const byItem = new Map<string, { cells: SurveyRecordEntity[]; noteRow: SurveyRecordEntity | null }>();
+    for (const r of rawRows) {
+        let parsed: SurveyRecordEntity;
+        try {
+            parsed = { ...JSON.parse(r.data), id: r.id };
+        } catch {
+            continue;
+        }
+        let bucket = byItem.get(parsed.item_id);
+        if (!bucket) {
+            bucket = { cells: [], noteRow: null };
+            byItem.set(parsed.item_id, bucket);
+        }
+        if (parsed.field_id === RECORD_NOTE_FIELD_ID) {
+            bucket.noteRow = parsed;
+        } else if (fieldIdSet.has(parsed.field_id)) {
+            bucket.cells.push(parsed);
+        }
+    }
+
+    const records: SurveyGroupedRecord[] = pageItems.map(({ item_id, submit_time }) => {
+        const bucket = byItem.get(item_id);
+        const notes = extractNoteEntries(bucket?.noteRow);
+        return {
+            item_id,
+            code: codeGenerate(item_id),
+            submit_time: Number(submit_time || 0),
+            note: notes[0]?.content || "",
+            notes,
+            data: bucket?.cells || [],
+        };
+    });
+
+    return { records, fields, total };
+}
+
+// ---------- 麦客原生同步：水位线查询 + 幂等批量入库（含备注） ----------
+
+const MIKE_WATERMARKS_KEY = "mike_watermarks";
+
+export async function getMikeWatermarks(): Promise<{ forms: Record<string, MikeWatermarkEntry> }> {
+    const row = await settingRepo.findOne({ key: MIKE_WATERMARKS_KEY });
+    if (row?.value && typeof row.value === "object") {
+        return { forms: (row.value as Record<string, MikeWatermarkEntry>) || {} };
+    }
+    return { forms: {} };
+}
+
+export async function syncMikeBatch(input: MikeSyncBatchInput): Promise<MikeSyncBatchResult> {
+    const formName = String(input.form_name || "").trim();
+    const mikeFormId = String(input.mike_form_id || "").trim();
+    if (!formName || !mikeFormId) throw "form_name 和 mike_form_id 不能为空";
+
+    ensureSqliteTable("SurveyField");
+    ensureSqliteTable("SurveyRecord");
+    ensureSqliteTable("SurveySetting");
+    const db = getSqliteDb();
+
+    // 1. 加载现有字段映射
+    const existingFields = await fieldRepo.find({ form_name: formName }, { limit: 2000 });
+    const fieldByName = new Map<string, SurveyFieldEntity>();
+    let maxPos = 0;
+    for (const f of existingFields) {
+        const key = String(f.field_name || "").trim();
+        if (key && !fieldByName.has(key)) fieldByName.set(key, f);
+        if ((f.position || 0) > maxPos) maxPos = f.position || 0;
+    }
+
+    const now = Date.now();
+    let fieldsCreated = 0;
+    let submissionsNew = 0;
+    let cellsUpserted = 0;
+    let notesAdded = 0;
+
+    const insertFieldStmt = db.prepare(
+        `INSERT INTO c_surveyfield (id, data, create_time, update_time, delete_time) VALUES (?, ?, ?, ?, NULL)`,
+    );
+    const upsertRecordStmt = db.prepare(
+        `INSERT INTO c_surveyrecord (id, data, create_time, update_time, delete_time)
+         VALUES (?, ?, ?, ?, NULL)
+         ON CONFLICT(id) DO UPDATE SET data = excluded.data, update_time = excluded.update_time, delete_time = NULL`,
+    );
+    const hasItemStmt = db.prepare(
+        `SELECT 1 FROM c_surveyrecord WHERE delete_time IS NULL AND json_extract(data, '$.item_id') = ? LIMIT 1`,
+    );
+    const getNoteRowStmt = db.prepare(
+        `SELECT id, data FROM c_surveyrecord WHERE delete_time IS NULL AND json_extract(data, '$.item_id') = ? AND json_extract(data, '$.field_id') = ? LIMIT 1`,
+    );
+
+    const ensureField = (nameRaw: string, meta?: { field_type?: SurveyFieldType; required?: boolean; comment?: string; position?: number }): SurveyFieldEntity => {
+        const fname = String(nameRaw || "").trim() || "未命名字段";
+        const hit = fieldByName.get(fname);
+        if (hit) return hit;
+        maxPos += 1;
+        const f: SurveyFieldEntity = {
+            id: nanoid(6),
+            form_name: formName,
+            field_name: fname,
+            field_type: meta?.field_type || "text",
+            required: !!meta?.required,
+            disabled: false,
+            comment: meta?.comment || "",
+            placeholder: "",
+            position: meta?.position || maxPos,
+            create_time: now,
+            update_time: now,
+            delete_time: null,
+        };
+        insertFieldStmt.run(f.id, JSON.stringify(f), now, now);
+        fieldByName.set(fname, f);
+        fieldsCreated++;
+        return f;
+    };
+
+    const existingWm = (await getMikeWatermarks()).forms;
+    const prevWm: MikeWatermarkEntry = existingWm[mikeFormId] || {
+        form_id: mikeFormId,
+        form_name: formName,
+        count: 0,
+        last_submit_at: "",
+        latest_submit_id: "",
+        synced_at: 0,
+        note_counts: {},
+    };
+    const noteCounts: Record<string, number> = { ...(prevWm.note_counts || {}) };
+    let latestSubmitId = prevWm.latest_submit_id || "";
+
+    const tx = db.transaction(() => {
+        // 先按声明顺序确保所有字段存在
+        for (const fd of input.fields || []) {
+            if (!fd?.field_name) continue;
+            ensureField(fd.field_name, fd);
+        }
+
+        for (const sub of input.submissions || []) {
+            const submitId = String(sub.submit_id || "").trim();
+            if (!submitId) continue;
+            const itemId = `mk_${submitId}`;
+            const ts = Number(sub.submit_time || now);
+            const existed = !!hasItemStmt.get(itemId);
+            if (!existed) submissionsNew++;
+
+            if (!latestSubmitId || Number(submitId) > Number(latestSubmitId)) {
+                latestSubmitId = submitId;
+            }
+
+            for (const cell of sub.fields || []) {
+                const val = String(cell.field_value ?? "").trim();
+                if (!val) continue;
+                const field = ensureField(cell.field_name);
+                const rowId = `mk_${submitId}_${field.id}`;
+                const doc: SurveyRecordEntity = {
+                    id: rowId,
+                    item_id: itemId,
+                    field_id: field.id,
+                    field_value: val,
+                    create_time: ts,
+                    update_time: ts,
+                    delete_time: null,
+                };
+                upsertRecordStmt.run(rowId, JSON.stringify(doc), ts, ts);
+                cellsUpserted++;
+            }
+
+            if (Array.isArray(sub.notes) && sub.notes.length > 0) {
+                const curRow = getNoteRowStmt.get(itemId, RECORD_NOTE_FIELD_ID) as { id: string; data: string } | null;
+                let existingNotes: SurveyNoteEntry[] = [];
+                let noteRowId = `mk_note_${submitId}`;
+                if (curRow) {
+                    noteRowId = curRow.id;
+                    try {
+                        existingNotes = extractNoteEntries(JSON.parse(curRow.data));
+                    } catch {
+                        existingNotes = [];
+                    }
+                }
+                const byNoteId = new Map<string, SurveyNoteEntry>();
+                for (const en of existingNotes) byNoteId.set(en.id, en);
+
+                let changed = false;
+                for (const mn of sub.notes) {
+                    const content = String(mn.content || "").trim();
+                    if (!content) continue;
+                    const nid = `mk_note_${mn.note_id}`;
+                    const prev = byNoteId.get(nid);
+                    if (!prev || prev.content !== content) {
+                        byNoteId.set(nid, {
+                            id: nid,
+                            content,
+                            author: mn.author || "麦客备注",
+                            create_time: Number(mn.create_time || ts),
+                        });
+                        if (!prev) notesAdded++;
+                        changed = true;
+                    }
+                }
+
+                if (changed) {
+                    const merged = Array.from(byNoteId.values()).sort(
+                        (a, b) => (b.create_time || 0) - (a.create_time || 0),
+                    );
+                    const latestText = merged[0]?.content || "";
+                    const noteDoc: SurveyRecordEntity = {
+                        id: noteRowId,
+                        item_id: itemId,
+                        field_id: RECORD_NOTE_FIELD_ID,
+                        field_value: latestText,
+                        note: latestText,
+                        notes: merged,
+                        create_time: merged[merged.length - 1]?.create_time || ts,
+                        update_time: now,
+                        delete_time: null,
+                    };
+                    upsertRecordStmt.run(noteRowId, JSON.stringify(noteDoc), noteDoc.create_time, now);
+                }
+                noteCounts[submitId] = Math.max(Number(sub.note_count || 0), sub.notes.length);
+            } else if (sub.note_count != null && Number(sub.note_count) === 0 && !(submitId in noteCounts)) {
+                // 仅当明确为 0 时无需膨胀 map；若之前记录过则保留
+            }
+        }
+    });
+    tx();
+
+    if (input.update_watermark !== false) {
+        const nextForms: Record<string, MikeWatermarkEntry> = {
+            ...existingWm,
+            [mikeFormId]: {
+                form_id: mikeFormId,
+                form_name: formName,
+                count: input.mike_total_count ?? prevWm.count,
+                last_submit_at: input.mike_last_submit_at ?? prevWm.last_submit_at,
+                latest_submit_id: latestSubmitId,
+                synced_at: now,
+                note_counts: noteCounts,
+            },
+        };
+        const settingRow = await settingRepo.findOne({ key: MIKE_WATERMARKS_KEY });
+        if (settingRow) {
+            await settingRepo.update({ id: settingRow.id }, { value: nextForms });
+        } else {
+            await settingRepo.insert({
+                id: nanoid(8),
+                key: MIKE_WATERMARKS_KEY,
+                value: nextForms,
+                create_time: now,
+                update_time: now,
+                delete_time: null,
+            });
+        }
+    }
+
     return {
-        records: items.slice(start, start + pageSize),
-        fields,
-        total: items.length,
+        form_name: formName,
+        fields_created: fieldsCreated,
+        submissions_total: (input.submissions || []).length,
+        submissions_new: submissionsNew,
+        cells_upserted: cellsUpserted,
+        notes_added: notesAdded,
     };
 }
 

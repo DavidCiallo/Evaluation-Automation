@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Copy, ExternalLink, FileSpreadsheet, List, Plus, RefreshCw, Search, Settings2, Trash2 } from "lucide-react"
+import { Copy, ExternalLink, FileSpreadsheet, List, MessageSquareText, Plus, RefreshCw, Search, Settings2, Trash2 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Badge } from "@/client/components/ui/badge"
 import { Button } from "@/client/components/ui/button"
@@ -14,6 +14,7 @@ import {
 } from "@/client/components/ui/dialog"
 import { Input } from "@/client/components/ui/input"
 import { Label } from "@/client/components/ui/label"
+import { Textarea } from "@/client/components/ui/textarea"
 import { surveyApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
 import type {
@@ -71,6 +72,8 @@ export function SurveysPage() {
     const [recordSearch, setRecordSearch] = useState("")
     const [loadingRecords, setLoadingRecords] = useState(false)
     const [viewRecord, setViewRecord] = useState<SurveyGroupedRecord | null>(null)
+    const [noteDraft, setNoteDraft] = useState("")
+    const [savingNote, setSavingNote] = useState(false)
 
     const [newFormOpen, setNewFormOpen] = useState(false)
     const [newFormName, setNewFormName] = useState("")
@@ -260,6 +263,48 @@ export function SurveysPage() {
             await loadForms(true)
         } catch (e: any) {
             toast.error(e?.message || "删除失败")
+        }
+    }
+
+    const doAddNote = async () => {
+        if (!viewRecord || !noteDraft.trim()) return
+        setSavingNote(true)
+        try {
+            const res: any = await surveyApi.recordNoteAdd({
+                item_id: viewRecord.item_id,
+                content: noteDraft.trim(),
+                auth,
+            })
+            const nextNotes = res?.data?.notes || []
+            setViewRecord((prev) => (prev ? { ...prev, notes: nextNotes, note: nextNotes[0]?.content || "" } : null))
+            setRecords((prev) =>
+                prev.map((r) => (r.item_id === viewRecord.item_id ? { ...r, notes: nextNotes, note: nextNotes[0]?.content || "" } : r)),
+            )
+            setNoteDraft("")
+            toast.success("备注已添加")
+        } catch (e: any) {
+            toast.error(e?.message || "添加备注失败")
+        } finally {
+            setSavingNote(false)
+        }
+    }
+
+    const doDeleteNote = async (noteId: string) => {
+        if (!viewRecord) return
+        try {
+            const res: any = await surveyApi.recordNoteDelete({
+                item_id: viewRecord.item_id,
+                note_id: noteId,
+                auth,
+            })
+            const nextNotes = res?.data?.notes || []
+            setViewRecord((prev) => (prev ? { ...prev, notes: nextNotes, note: nextNotes[0]?.content || "" } : null))
+            setRecords((prev) =>
+                prev.map((r) => (r.item_id === viewRecord.item_id ? { ...r, notes: nextNotes, note: nextNotes[0]?.content || "" } : r)),
+            )
+            toast.success("已删除备注")
+        } catch (e: any) {
+            toast.error(e?.message || "删除备注失败")
         }
     }
 
@@ -596,6 +641,20 @@ export function SurveysPage() {
                                         <span className="font-semibold text-sm">
                                             {primaryVal || "（未填写）"}
                                         </span>
+                                        {rec.notes && rec.notes.length > 0 && (
+                                            <Badge
+                                                className="gap-1 bg-sky-500 px-1.5 py-0 text-[10px] text-white hover:bg-sky-600"
+                                                title={rec.notes.map((n) => n.content).join("\n")}
+                                            >
+                                                <MessageSquareText className="size-2.5" />
+                                                {rec.notes.length}
+                                            </Badge>
+                                        )}
+                                        {rec.item_id.startsWith("mk_") && (
+                                            <Badge variant="secondary" className="px-1.5 py-0 text-[10px]">
+                                                麦客
+                                            </Badge>
+                                        )}
                                         <Badge variant="outline" className="font-mono text-[10px]">
                                             {rec.item_id}
                                         </Badge>
@@ -745,7 +804,7 @@ export function SurveysPage() {
                 </DialogContent>
             </Dialog>
 
-            <Dialog open={!!viewRecord} onOpenChange={(o) => !o && setViewRecord(null)}>
+            <Dialog open={!!viewRecord} onOpenChange={(o) => { if (!o) { setViewRecord(null); setNoteDraft("") } }}>
                 <DialogContent className="max-w-2xl">
                     <DialogHeader>
                         <DialogTitle>
@@ -754,20 +813,66 @@ export function SurveysPage() {
                         <DialogDescription>最近更新：{fmtTime(viewRecord?.submit_time || 0)}</DialogDescription>
                     </DialogHeader>
                     {viewRecord && (
-                        <div className="max-h-[65vh] space-y-2 overflow-y-auto pr-1 text-xs">
-                            {fields
-                                .filter((f) => f.field_type !== "notice" && f.field_type !== "divider")
-                                .map((f) => {
-                                    const cell = viewRecord.data.find((d) => d.field_id === f.id)
-                                    return (
-                                        <div key={f.id} className="grid grid-cols-3 gap-2 border-b pb-1.5">
-                                            <span className="text-muted-foreground">{f.field_name}</span>
-                                            <span className="col-span-2 break-all whitespace-pre-wrap">
-                                                {resolveRecordDisplay(f, cell?.field_value)}
-                                            </span>
-                                        </div>
-                                    )
-                                })}
+                        <div className="space-y-4">
+                            <div className="max-h-[48vh] space-y-2 overflow-y-auto pr-1 text-xs">
+                                {fields
+                                    .filter((f) => f.field_type !== "notice" && f.field_type !== "divider")
+                                    .map((f) => {
+                                        const cell = viewRecord.data.find((d) => d.field_id === f.id)
+                                        return (
+                                            <div key={f.id} className="grid grid-cols-3 gap-2 border-b pb-1.5">
+                                                <span className="text-muted-foreground">{f.field_name}</span>
+                                                <span className="col-span-2 break-all whitespace-pre-wrap">
+                                                    {resolveRecordDisplay(f, cell?.field_value)}
+                                                </span>
+                                            </div>
+                                        )
+                                    })}
+                            </div>
+
+                            <div className="space-y-2 border-t pt-3">
+                                <div className="flex items-center gap-1.5 text-xs font-medium">
+                                    <MessageSquareText className="size-3.5 text-sky-500" />
+                                    <span>备注记录（{viewRecord.notes?.length || 0}）</span>
+                                </div>
+                                {viewRecord.notes && viewRecord.notes.length > 0 ? (
+                                    <div className="max-h-36 space-y-1.5 overflow-y-auto pr-1">
+                                        {viewRecord.notes.map((n) => (
+                                            <div key={n.id} className="bg-muted/50 rounded-md border px-2.5 py-1.5 text-xs">
+                                                <div className="text-muted-foreground flex items-center justify-between text-[11px]">
+                                                    <span>
+                                                        <strong className="text-foreground font-medium">{n.author || "备注"}</strong>
+                                                        {n.create_time ? ` · ${fmtTime(n.create_time)}` : ""}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        className="hover:text-destructive"
+                                                        onClick={() => doDeleteNote(n.id)}
+                                                        title="删除备注"
+                                                    >
+                                                        <Trash2 className="size-3" />
+                                                    </button>
+                                                </div>
+                                                <div className="mt-0.5 break-all whitespace-pre-wrap">{n.content}</div>
+                                            </div>
+                                        ))}
+                                    </div>
+                                ) : (
+                                    <p className="text-muted-foreground text-xs">暂无备注</p>
+                                )}
+                                <div className="flex items-end gap-2">
+                                    <Textarea
+                                        rows={2}
+                                        value={noteDraft}
+                                        onChange={(e) => setNoteDraft(e.target.value)}
+                                        placeholder="添加跟进备注…"
+                                        className="min-h-[52px] text-xs"
+                                    />
+                                    <Button size="sm" onClick={doAddNote} disabled={savingNote || !noteDraft.trim()}>
+                                        添加备注
+                                    </Button>
+                                </div>
+                            </div>
                         </div>
                     )}
                 </DialogContent>
