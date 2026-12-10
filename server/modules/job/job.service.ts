@@ -144,6 +144,22 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             return { ...run, message: parts.join("，") };
         },
     },
+    sync_visa_status: {
+        available: () => true,
+        run: async (order) => {
+            const { syncVisaStatusFromEmails } = await import("../account-pool/visa-status.service");
+            const r = await syncVisaStatusFromEmails({ orderId: order.id, limit: 100 });
+            const evaluation = await evaluateOrderStages(order);
+            const parts: string[] = [];
+            if (r.updated_accounts > 0) parts.push(`更新 ${r.updated_accounts} 个账号状态`);
+            if (r.alerts > 0) parts.push(`发现 ${r.alerts} 条提醒`);
+            return {
+                message: parts.length > 0 ? parts.join("，") : null,
+                stage: evaluation.current,
+                waivers: getStageWaivers(order),
+            };
+        },
+    },
 };
 
 async function runStep(key: string, order: OrderEntity): Promise<JobStepResult> {

@@ -178,7 +178,7 @@ export function IntegrationSettingsCard() {
             <CardHeader>
                 <CardTitle>外围系统接入</CardTitle>
                 <CardDescription>
-                    外围系统（简表 / 麦客 / ctrip / NW 邮箱 / 确认单）与会话源的入口地址、账号、口令都在这里维护。
+                    外围系统（简表 / 麦客 / NW 邮箱 / 确认单 / VisaGo）与会话源的入口地址、账号、口令都在这里维护。
                     设置写入本机数据库（data/app.db，不入仓库）；留空项回落到 .env 环境变量。
                 </CardDescription>
             </CardHeader>

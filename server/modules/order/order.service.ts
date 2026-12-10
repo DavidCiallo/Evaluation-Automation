@@ -247,9 +247,6 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
     const targetStd: StandardPluginData = (target.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
     const customers = [...effectiveCustomers(target)];
     const forms = [...(targetStd.forms || [])];
-    const tripTasks = [...(targetStd.tripTasks || [])];
-    const materials = [...(targetStd.materials || [])];
-    const itineraries = [...(targetStd.itineraries || [])];
     const waivers: Record<string, any> = { ...(targetStd.stageWaivers || {}) };
     const remarks: RemarkEntry[] = [...(target.remarks || [])];
     const agentIds = new Set(target.agent_ids || []);
@@ -276,9 +273,6 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
         for (const f of srcStd.forms || []) {
             forms.push({ ...f, customer_id: remap.get(f.customer_id) || f.customer_id });
         }
-        tripTasks.push(...(srcStd.tripTasks || []));
-        materials.push(...(srcStd.materials || []));
-        itineraries.push(...(srcStd.itineraries || []));
         for (const [key, w] of Object.entries(srcStd.stageWaivers || {})) {
             if (!waivers[key]) waivers[key] = w;
         }
@@ -296,9 +290,6 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
         ...targetStd,
         draft: { ...(targetStd.draft || { order_name: target.order_name || "", price: null, currency: null, customers: [], raw: null }), customers },
         forms,
-        tripTasks,
-        materials,
-        itineraries,
         stageWaivers: waivers as StandardPluginData["stageWaivers"],
     };
 

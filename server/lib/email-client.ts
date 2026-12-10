@@ -193,14 +193,31 @@ class EmailClient {
         }));
     }
 
-    async pickFreeMailbox(domain: string): Promise<MailboxInfo | null> {
+    async pickFreeMailbox(domains?: string | string[]): Promise<MailboxInfo | null> {
         const boxes = await this.listMailboxes();
         const grants = await this.listGrants();
         const now = Date.now();
-        const busy = new Set(grants.filter((g: any) => !g.delete_time && Number(g.end_time) > now).map((g: any) => String(g.mailbox_id)));
-        const free = boxes.filter((b) => b.domain === domain && b.labels.length === 0 && !busy.has(b.id));
-        if (free.length === 0) return null;
-        return free[Math.floor(Math.random() * free.length)];
+        const busy = new Set(
+            grants
+                .filter((g: any) => !g.delete_time && Number(g.end_time) > now)
+                .map((g: any) => String(g.mailbox_id)),
+        );
+        const allFree = boxes.filter(
+            (b) => (!b.status || b.status === "active") && b.labels.length === 0 && !busy.has(b.id),
+        );
+        if (allFree.length === 0) return null;
+
+        const preferred = Array.isArray(domains)
+            ? domains.map((d) => d.toLowerCase())
+            : domains
+              ? [domains.toLowerCase()]
+              : [];
+
+        for (const domain of preferred) {
+            const matched = allFree.filter((b) => b.domain.toLowerCase() === domain);
+            if (matched.length > 0) return matched[Math.floor(Math.random() * matched.length)];
+        }
+        return allFree[Math.floor(Math.random() * allFree.length)];
     }
 
     async listGrants(): Promise<any[]> {

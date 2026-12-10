@@ -28,7 +28,6 @@ import {
     type FormAssignment,
     type StandardPluginData,
 } from "../../../../../shared/modules/order/plugins/standard.manifest"
-import { ItinerarySection } from "./ItinerarySection"
 
 
 function OrderStatusFlow({ order }: PluginSectionProps) {
@@ -710,7 +709,8 @@ function FormCollectionSection({
     }
 
     const copyLink = (url: string) => {
-        navigator.clipboard.writeText(url)
+        const full = /^https?:\/\//i.test(url) ? url : `${window.location.origin}${url.startsWith("/") ? "" : "/"}${url}`
+        navigator.clipboard.writeText(full)
         toast.success("链接已复制")
     }
 
@@ -996,13 +996,9 @@ export function OrderInfoCard(props: PluginSectionProps) {
 }
 
 export function StandardDetailSection(props: PluginSectionProps) {
-    const { order } = props
-    const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {}
-
     return (
         <div className="space-y-4">
             <FormCollectionCard {...props} />
-            <ItineraryCard {...props} />
         </div>
     )
 }
@@ -1018,20 +1014,6 @@ export function FormCollectionCard(props: PluginSectionProps & { selectedId?: st
             </CardHeader>
             <CardContent>
                 <FormCollectionSection {...props} std={std} />
-            </CardContent>
-        </Card>
-    )
-}
-
-export function ItineraryCard(props: PluginSectionProps) {
-    return (
-        <Card>
-            <CardHeader>
-                <CardTitle>机票 / 行程</CardTitle>
-                <CardDescription>ctrip 机票任务 · 产物自动挂材料 · 手动行程单兜底</CardDescription>
-            </CardHeader>
-            <CardContent>
-                <ItinerarySection {...props} />
             </CardContent>
         </Card>
     )

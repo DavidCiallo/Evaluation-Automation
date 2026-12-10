@@ -77,6 +77,55 @@ export interface PoolVoucher {
     upload_time: number;
 }
 
+export type VisaProgressStatus =
+    | "pending"
+    | "transferred_to_embassy"
+    | "returned_to_center"
+    | "awaiting_delivery"
+    | "completed";
+
+export const VISA_PROGRESS_STEPS: { value: VisaProgressStatus; label: string; short: string; description: string }[] = [
+    { value: "pending", label: "待递签", short: "待递签", description: "预约已确认，等待递签或移交使馆通知" },
+    { value: "transferred_to_embassy", label: "移交大使馆", short: "移交使馆", description: "申请已转交使领馆审理" },
+    { value: "returned_to_center", label: "返回 TLS 中", short: "返回中心", description: "护照已从使馆退回签证中心，等待出件或自取通知" },
+    { value: "awaiting_delivery", label: "等待邮寄/自取", short: "待邮寄/自取", description: "签证中心已通知可自取或已交快递寄出" },
+    { value: "completed", label: "已取回", short: "已取回", description: "护照已签收或客户已取回" },
+];
+
+export function visaProgressLabel(value: string | null | undefined): string {
+    return VISA_PROGRESS_STEPS.find((s) => s.value === value)?.label || "待递签";
+}
+
+export function visaProgressRank(value: string | null | undefined): number {
+    const idx = VISA_PROGRESS_STEPS.findIndex((s) => s.value === value);
+    return idx < 0 ? 0 : idx;
+}
+
+export function isVisaStatusReady(value: string | null | undefined): boolean {
+    return visaProgressRank(value) >= visaProgressRank("awaiting_delivery");
+}
+
+export interface VisaStatusEvent {
+    id: string;
+    status: VisaProgressStatus;
+    time: number;
+    source: "email" | "manual";
+    email_id?: string | null;
+    email_from?: string | null;
+    email_subject?: string | null;
+    summary?: string | null;
+    courier?: string | null;
+    tracking_no?: string | null;
+    matched_by?: "rule" | "llm" | "manual";
+}
+
+export interface VisaStatusAlert {
+    message: string;
+    email_id?: string | null;
+    email_subject?: string | null;
+    time: number;
+}
+
 export interface PoolAccountEntity {
     id: string;    create_time: number;
     update_time: number | null;
@@ -98,6 +147,15 @@ export interface PoolAccountEntity {
     vouchers: PoolVoucher[];
     /** 预约位置的凭证，和注册办签的 vouchers 分开 */
     appointment_vouchers: PoolVoucher[];
+    /** 签证审理进度 */
+    visa_status?: VisaProgressStatus;
+    visa_status_time?: number | null;
+    visa_courier?: string;
+    visa_tracking_no?: string;
+    visa_alert?: VisaStatusAlert | null;
+    visa_events?: VisaStatusEvent[];
+    visa_checked_email_ids?: string[];
+    visa_last_mail_sync?: number | null;
     remark: string | null;
     error: string | null;
     task_id: string | null;
@@ -125,6 +183,14 @@ export interface PoolAccountDTO {
     actual_place: string;
     vouchers: PoolVoucher[];
     appointment_vouchers: PoolVoucher[];
+    visa_status: VisaProgressStatus;
+    visa_status_label: string;
+    visa_status_time: number | null;
+    visa_courier: string;
+    visa_tracking_no: string;
+    visa_alert: VisaStatusAlert | null;
+    visa_events: VisaStatusEvent[];
+    visa_last_mail_sync: number | null;
     outputs_ready: boolean;
     outputs_missing: string[];
     remark: string | null;
@@ -144,6 +210,7 @@ export function toPoolAccountDTO(e: PoolAccountEntity, withSecret = false, custo
         tls_links: e.tls_links || [],
     };
     const gaps = outputGaps(own, customerName || ((id) => id));
+    const visaStatus: VisaProgressStatus = e.visa_status || "pending";
     const dto: PoolAccountDTO = {
         id: e.id,
         order_id: e.order_id,
@@ -163,6 +230,14 @@ export function toPoolAccountDTO(e: PoolAccountEntity, withSecret = false, custo
         actual_place: e.actual_place || "",
         vouchers: (e.vouchers || []).map((v) => ({ ...v })),
         appointment_vouchers: (e.appointment_vouchers || []).map((v) => ({ ...v })),
+        visa_status: visaStatus,
+        visa_status_label: visaProgressLabel(visaStatus),
+        visa_status_time: e.visa_status_time ?? null,
+        visa_courier: e.visa_courier || "",
+        visa_tracking_no: e.visa_tracking_no || "",
+        visa_alert: e.visa_alert ? { ...e.visa_alert } : null,
+        visa_events: (e.visa_events || []).map((ev) => ({ ...ev })),
+        visa_last_mail_sync: e.visa_last_mail_sync ?? null,
         outputs_ready: gaps.length === 0,
         outputs_missing: gaps,
         remark: e.remark ?? null,

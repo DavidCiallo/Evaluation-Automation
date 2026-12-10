@@ -23,6 +23,8 @@ export interface RobotApplicationResult {
     customer_id: string;
     success: boolean;
     external_ref?: string | null;
+    fv_number?: string | null;
+    tls_link?: string | null;
     message?: string | null;
 }
 

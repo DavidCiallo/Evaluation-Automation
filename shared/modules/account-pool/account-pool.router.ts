@@ -3,9 +3,10 @@ import {
     AccountPoolListResponse,
     AccountPoolPlanResponse,
     AccountPoolRemoveResponse,
+    AccountPoolSyncVisaStatusResponse,
     AccountPoolUpsertResponse,
 } from "./account-pool.interface";
-import type { PoolPlatform } from "./account-pool.entity";
+import type { PoolPlatform, VisaProgressStatus } from "./account-pool.entity";
 
 export const accountPoolRoutes = {
     base: "/api",
@@ -33,6 +34,10 @@ export const accountPoolRoutes = {
             tls_links?: string[];
             expected_place?: string;
             actual_place?: string;
+            visa_status?: VisaProgressStatus;
+            visa_courier?: string;
+            visa_tracking_no?: string;
+            clear_visa_alert?: boolean;
             remark?: string;
             auth?: string;
         },
@@ -47,5 +52,10 @@ export const accountPoolRoutes = {
         path: "/remove",
         request: {} as { id: string; auth?: string },
         response: {} as AccountPoolRemoveResponse,
+    },
+    syncVisaStatus: {
+        path: "/sync-visa-status",
+        request: {} as { order_id?: string; limit?: number; auth?: string },
+        response: {} as AccountPoolSyncVisaStatusResponse,
     },
 } as const;

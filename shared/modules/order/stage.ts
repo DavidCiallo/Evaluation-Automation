@@ -6,7 +6,7 @@ export type OrderStageId =
     | "account_allocation" // 账号分配：决定几个办签账号、哪位客户填在哪个号
     | "registration" // 注册填表：机器人注册账号并按计划填表
     | "appointment" // 预约位置：为每个账号约到具体位置（先填预期，约到了填实际）
-    | "materials" // 材料制作：行程/机票/材料三件事在同一阶段内完成
+    | "visa_status" // 签证状态：移交大使馆 → 返回签证中心 → 等待邮寄/自取
     | "completion"; // 完结：订单结束
 
 export type OrderRequirementKey =
@@ -18,9 +18,8 @@ export type OrderRequirementKey =
     | "accounts_allocated" // 每位客户都挂到了具体办签账号上
     | "accounts_registered" // 所有账号已注册且客户填表完成
     | "appointments_booked" // 每个账号都已录入实际预约位置
-    | "itinerary_exists" // 至少一份行程单或机票任务
-    | "materials_received" // 各客户的必备材料行均已收到
-    | "applications_finished"; // 所有客户已出签/拒签/取回/取消
+    | "visa_status_ready" // 每个账号均已返回中心并进入等待邮寄/自取（或已取回）
+    | "applications_finished"; // 所有账号已取回护照/完结
 
 export interface OrderStageMeta {
     id: OrderStageId;
@@ -81,17 +80,17 @@ export const ORDER_STAGES: OrderStageMeta[] = [
         requirements: ["appointments_booked"],
     },
     {
-        id: "materials",
-        label: "材料制作",
-        description: "做行程单（机票任务算行程单的一部分），并收齐各客户必备材料",
+        id: "visa_status",
+        label: "签证状态",
+        description: "追踪审理进度：移交大使馆 → 返回 TLS 中 → 等待邮寄/自取（自动读办签邮箱，可手动更新）",
         optional: false,
         waivable: true,
-        requirements: ["itinerary_exists", "materials_received"],
+        requirements: ["visa_status_ready"],
     },
     {
         id: "completion",
         label: "完结",
-        description: "所有客户出结果并归档",
+        description: "所有账号已取回护照并归档",
         optional: false,
         waivable: false,
         requirements: ["applications_finished"],
@@ -112,9 +111,8 @@ export const ORDER_REQUIREMENT_LABEL: Record<OrderRequirementKey, string> = {
     accounts_allocated: "每位客户都已分配到办签账号",
     accounts_registered: "所有账号已注册且客户填表完成",
     appointments_booked: "每个账号都已约到位置",
-    itinerary_exists: "已生成行程单或已建机票任务",
-    materials_received: "必备材料已收齐",
-    applications_finished: "所有客户已出结果",
+    visa_status_ready: "每个账号均已进入等待邮寄/自取",
+    applications_finished: "所有账号已取回护照",
 };
 
 export const ORDER_STAGE_IDS: OrderStageId[] = ORDER_STAGES.map((s) => s.id);

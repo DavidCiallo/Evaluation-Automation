@@ -1,6 +1,6 @@
 import { typeformClient } from "./typeform-client";
 import { mikeClient } from "./mike-client";
-import { getIntegration } from "./integration-settings";
+import { buildFillUrl } from "../modules/survey/survey.service";
 
 export type FormProviderId = "survey" | "mike";
 
@@ -73,11 +73,10 @@ const surveyProvider: FormProviderDef = {
             const hits = await typeformClient.searchByName(form_key, customer_name);
             const hit = hits.find((h) => h.item_id === submission_key);
             if (hit) {
-                const baseUrl = getIntegration("survey").baseUrl;
                 return {
                     external_id: hit.item_id,
                     code: hit.code,
-                    url: `${baseUrl}/fill?t=${hit.item_id}#code:${hit.code}`,
+                    url: buildFillUrl(hit.item_id, hit.code),
                     completed: true,
                     completed_time: hit.submit_time || Date.now(),
                     matched_name: hit.name,
@@ -85,8 +84,7 @@ const surveyProvider: FormProviderDef = {
             }
         }
         const { item_id, code } = await typeformClient.createFormItem(form_key, { name: customer_name });
-        const baseUrl = getIntegration("survey").baseUrl;
-        return { external_id: item_id, code, url: `${baseUrl}/fill?t=${item_id}#code:${code}`, completed: false, completed_time: null, matched_name: null };
+        return { external_id: item_id, code, url: buildFillUrl(item_id, code), completed: false, completed_time: null, matched_name: null };
     },
 
     async recheck({ form_key, external_id, code }) {

@@ -17,6 +17,8 @@ import { exemptionRoutes } from "../../shared/modules/exemption/exemption.router
 import { emailRoutes } from "../../shared/modules/email/email.router";
 import { caseRoutes } from "../../shared/modules/case/case.router";
 import { confirmationRoutes } from "../../shared/modules/confirmation/confirmation.router";
+import { contractRoutes } from "../../shared/modules/contract/contract.router";
+import { surveyRoutes } from "../../shared/modules/survey/survey.router";
 import { accountPoolRoutes } from "../../shared/modules/account-pool/account-pool.router";
 import { robotTaskRoutes } from "../../shared/modules/robot-task/robot-task.router";
 import { formRoutes } from "../../shared/modules/form/form.router";
@@ -41,6 +43,8 @@ export const exemptionApi = createClient(exemptionRoutes);
 export const emailApi = createClient(emailRoutes);
 export const caseApi = createClient(caseRoutes);
 export const confirmationApi = createClient(confirmationRoutes);
+export const contractApi = createClient(contractRoutes);
+export const surveyApi = createClient(surveyRoutes);
 export const accountPoolApi = createClient(accountPoolRoutes);
 export const robotTaskApi = createClient(robotTaskRoutes);
 export const formApi = createClient(formRoutes);

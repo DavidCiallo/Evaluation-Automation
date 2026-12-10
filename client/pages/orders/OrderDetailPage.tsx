@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, useParams } from "react-router-dom"
-import { ArrowLeft, Check, Link2, Merge, MessageSquare, RefreshCw, Users, MessageCircle, Send } from "lucide-react"
+import { ArrowLeft, Check, Link2, Merge, MessageSquare, RefreshCw, Users, MessageCircle } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -26,12 +26,12 @@ import { getEnabledClientOrderPlugins } from "./plugin-registry"
 import { FormDetailCard } from "./FormDetailCard"
 import { STANDARD_PLUGIN_ID } from "../../../shared/modules/order/plugins/standard.manifest"
 import { VISA_TYPES } from "../../../shared/modules/order/visa"
-import { OrderInfoCard, FormCollectionCard, ItineraryCard } from "./plugins/standard/DetailSection"
+import { OrderInfoCard, FormCollectionCard } from "./plugins/standard/DetailSection"
 import { OrderStageBar, fmtStamp } from "./StageBar"
-import { SendMaterialsDialog } from "./SendMaterialsDialog"
 import { ConfirmationCard } from "./ConfirmationCard"
 import { AccountPoolCard } from "./AccountPoolCard"
 import { AppointmentCard } from "./AppointmentCard"
+import { VisaStatusCard } from "./VisaStatusCard"
 
 ensureClientPluginsRegistered()
 
@@ -50,7 +50,7 @@ const STAGE_NOTE_LABEL: Record<string, string> = {
     info_confirmation: "信息确认",
     account_allocation: "账号分配",
     appointment: "预约位置",
-    materials: "材料制作",
+    visa_status: "签证状态",
 }
 
 function StageNote({
@@ -137,7 +137,6 @@ export function OrderDetailPage() {
     const [remark, setRemark] = useState("")
     const [busy, setBusy] = useState(false)
     const [selForm, setSelForm] = useState<FormAssignment | null>(null)
-    const [sendMailOpen, setSendMailOpen] = useState(false)
     const [job, setJob] = useState<JobDTO | null>(null)
     const [jobPending, setJobPending] = useState(false)
     const [runningJob, setRunningJob] = useState(false)
@@ -530,8 +529,8 @@ export function OrderDetailPage() {
 
                 <div className="grid items-stretch gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">
-                        <ItineraryCard order={order} auth={auth} reload={load} />
-                        <StageNote order={order} stage="materials" auth={auth} reload={load} />
+                        <VisaStatusCard orderId={order.id} reload={load} />
+                        <StageNote order={order} stage="visa_status" auth={auth} reload={load} />
                     </div>
                     <Card>
                         <CardHeader>
@@ -566,9 +565,6 @@ export function OrderDetailPage() {
                                     </Link>
                                 </Button>
                             )}
-                            <Button variant="outline" size="sm" className="w-full" onClick={() => setSendMailOpen(true)}>
-                                <Send className="mr-1 size-3" /> 发材料邮件
-                            </Button>
                         </CardContent>
                     </Card>
                 </div>
@@ -585,7 +581,6 @@ export function OrderDetailPage() {
                     </Card>
                 ))}
             </div>
-            <SendMaterialsDialog open={sendMailOpen} onClose={() => setSendMailOpen(false)} order={order} auth={auth} />
             <Card>
                 <CardHeader>
                     <CardTitle>备注时间线</CardTitle>

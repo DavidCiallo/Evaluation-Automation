@@ -3,6 +3,8 @@ import {
   LayoutDashboard,
   Headset,
   ClipboardList,
+  FileCheck2,
+  FileSpreadsheet,
   Inbox,
   Users,
   IdCard,
@@ -30,6 +32,8 @@ const mainNav: NavItem[] = [
   { title: "客服工作台", href: "/workbench", icon: Headset, badge: "AI" },
   { title: "会话工单", href: "/cases", icon: Inbox },
   { title: "订单管理", href: "/orders", icon: ClipboardList },
+  { title: "确认单管理", href: "/contracts", icon: FileCheck2 },
+  { title: "简表管理", href: "/surveys", icon: FileSpreadsheet },
   { title: "客户档案", href: "/customers", icon: IdCard },
   { title: "邮件中心", href: "/emails", icon: Mail, badge: "AI" },
   { title: "自动化任务", href: "/jobs", icon: ListChecks },
@@ -47,7 +51,7 @@ export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
     <>
       <div className="flex h-16 items-center gap-2 border-b px-6">
         <img src={logoUrl} alt="" className="size-8" aria-hidden="true" />
-        <span className="text-lg font-semibold tracking-tight">自动化服务评估台</span>
+        <span className="text-lg font-semibold tracking-tight">签证自动化中枢</span>
       </div>
 
       <nav className="flex-1 space-y-1 overflow-y-auto p-3">
@@ -68,8 +72,8 @@ export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
 
       <div className="border-t p-3">
         <div className="bg-sidebar-accent text-sidebar-accent-foreground rounded-lg p-3 text-xs">
-          <p className="font-medium">智能评价与自动化</p>
-          <p className="text-muted-foreground mt-1">V1.0 · 评审稿</p>
+          <p className="font-medium">NOWORRY 签证中枢</p>
+          <p className="text-muted-foreground mt-1">订单流水线 · 自动化追踪</p>
         </div>
       </div>
     </>

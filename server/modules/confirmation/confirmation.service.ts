@@ -6,7 +6,8 @@ import type {
 } from "../../../shared/modules/confirmation/confirmation.entity";
 import { CONFIRMATION_STATUS_LABEL } from "../../../shared/modules/confirmation/confirmation.entity";
 import type { ConfirmationSignerView } from "../../../shared/modules/confirmation/confirmation.interface";
-import { createContractSheet, isContractConfigured, internalSigners, fetchContractSigners, fetchContractStatus, deleteContractSheet } from "../../lib/contract-client";
+import { createContractSheet, isContractConfigured, internalSigners, fetchContractSigners, isCustomerSigned, deleteContractSheet } from "../../lib/contract-client";
+import { onIntegrationChanged } from "../../lib/integration-settings";
 import { buildContent, buildContentFromProfile } from "../form/content";
 import type { SubmissionEntity } from "../../../shared/modules/form/submission.entity";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
@@ -70,7 +71,12 @@ export async function buildSnapshot(customer: OrderCustomerInfo): Promise<Confir
 
 export async function listByOrder(orderId: string): Promise<ConfirmationDTO[]> {
     const rows = (await repo.find({ order_id: orderId })).filter((e) => e.status !== "revoked");
-    await refreshSignedFromService(rows);
+    const before = new Map(rows.map((e) => [e.id, e.status]));
+    const refreshed = await refreshSignedFromService(rows);
+    if (refreshed > 0) {
+        const { triggerForReceivedConfirmations } = await import("../form/submission-sync.service");
+        await triggerForReceivedConfirmations(before).catch(() => {});
+    }
     return rows.sort((a, b) => a.create_time - b.create_time).map((e) => toDTO(e));
 }
 
@@ -97,21 +103,16 @@ export async function refreshSignedFromService(rows: ConfirmationEntity[]): Prom
     for (const e of rows) {
         if (e.status !== "pending" || !e.token) continue;
 
-        let state;
+        // 只要客户（external）确认无误即视为已回签，无需等待内部人员会签
+        let check: { signed: boolean; signedAt: number };
         try {
-            state = await fetchContractStatus(e.token);
+            check = await isCustomerSigned(e.token);
         } catch {
             continue;
         }
-        if (!state || state.status !== "confirmed") continue;
+        if (!check.signed) continue;
 
-        let signedAt = 0;
-        try {
-            const signers = await fetchContractSigners(e.token);
-            signedAt = signers.find((s) => s.signer_type === "external" && s.result === "ok")?.signed_at || 0;
-        } catch {
-        }
-        const when = signedAt || Date.now();
+        const when = check.signedAt || Date.now();
 
         await repo.atomicPatch({ id: e.id }, (row) => {
             if (!row || row.status !== "pending") return null;
@@ -161,11 +162,8 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
         throw "确认单服务未配置（API Key），请在「系统配置 → 外围系统接入」中补全";
     }
 
-    // 客户 + 一位内部员工即可生效；内部名单在「系统设置 → 外围系统接入 → 确认单」里填
+    // 仅要求客户确认即生效；内部签署人为可选项（留空则不挂内部人）
     const internals = internalSigners();
-    if (internals.length === 0) {
-        throw "确认单需要至少一位内部签署人，请在「系统设置 → 外围系统接入 → 确认单」的「内部签署人」里填写账号 id（多个用逗号分隔）";
-    }
 
     const deadline = Date.now() + DEADLINE_DAYS * 86400000;
     const stdData = order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData | undefined;
@@ -198,8 +196,8 @@ export async function issueForOrder(orderId: string, customerIds?: string[]): Pr
             external_names: [name || "申请人"],
             internal_ids: internals,
             external_min: 1,
-            // 客户 1 位 + 内部 1 位即生效
-            internal_min: 1,
+            // 0 = 不要求内部人员会签，客户确认即生效
+            internal_min: 0,
         });
 
         await repo.insert({
@@ -357,3 +355,53 @@ export async function submitByToken(
     const updated = await repo.findOne({ token });
     return { status: updated?.status || "signed", customer_name: updated?.customer_name || "" };
 }
+
+// ---------- 后台定时同步待签确认单（读路径不再同步发外网 HTTP） ----------
+
+const CONFIRM_SYNC_INTERVAL_MS = 3 * 60 * 1000;
+let confirmSyncTimer: ReturnType<typeof setInterval> | null = null;
+let confirmSyncRunning = false;
+
+export async function syncAllPendingConfirmations(): Promise<number> {
+    if (confirmSyncRunning || !isContractConfigured()) return 0;
+    confirmSyncRunning = true;
+    try {
+        const pending = await repo.find({ status: "pending" }, { limit: 500 });
+        if (pending.length === 0) return 0;
+        const before = new Map(pending.map((e) => [e.id, e.status]));
+        const refreshed = await refreshSignedFromService(pending);
+        if (refreshed > 0) {
+            const { triggerForReceivedConfirmations } = await import("../form/submission-sync.service");
+            await triggerForReceivedConfirmations(before).catch(() => {});
+            console.log(`[confirmation-sync] synced ${refreshed} signed confirmation(s)`);
+        }
+        return refreshed;
+    } finally {
+        confirmSyncRunning = false;
+    }
+}
+
+export function startConfirmationSyncJob(): void {
+    if (confirmSyncTimer) return;
+    if (!isContractConfigured()) return;
+    const run = () =>
+        syncAllPendingConfirmations().catch((e) =>
+            console.error("[confirmation-sync] failed:", e?.message || e),
+        );
+    setTimeout(run, 12_000);
+    confirmSyncTimer = setInterval(run, CONFIRM_SYNC_INTERVAL_MS);
+    console.log(`[confirmation-sync] scheduled every ${CONFIRM_SYNC_INTERVAL_MS / 1000}s`);
+}
+
+export function stopConfirmationSyncJob(): void {
+    if (confirmSyncTimer) {
+        clearInterval(confirmSyncTimer);
+        confirmSyncTimer = null;
+    }
+}
+
+onIntegrationChanged((id) => {
+    if (id !== "contract") return;
+    stopConfirmationSyncJob();
+    startConfirmationSyncJob();
+});

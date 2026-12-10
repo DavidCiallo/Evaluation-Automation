@@ -70,21 +70,7 @@ async function scanLinks(request: any) {
     return { matched: await svc.scanCustomerLinks(Math.min(Number(request.limit || 100), 200)) };
 }
 
-async function orderMaterials(request: any) {
-    if (!request.order_id) throw "order_id is required";
-    return { groups: await svc.orderMaterialGroups(String(request.order_id)) };
-}
-
-async function draftOrderEmail(request: any) {
-    if (!request.order_id) throw "order_id is required";
-    return svc.draftOrderEmail(
-        String(request.order_id),
-        request.instruction ? String(request.instruction) : undefined,
-        Array.isArray(request.file_ids) ? request.file_ids.map(String) : undefined,
-    );
-}
-
 export const emailMount = {
     routes: emailRoutes,
-    handlers: { mailboxes, list, detail, send, attachment, sendLog, summarize, draftReply, customerLinks, scanLinks, orderMaterials, draftOrderEmail },
+    handlers: { mailboxes, list, detail, send, attachment, sendLog, summarize, draftReply, customerLinks, scanLinks },
 };

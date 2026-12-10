@@ -8,14 +8,40 @@ import type { RepositoryDriver } from "./driver";
 const _filename = fileURLToPath(import.meta.url);
 const SERVER_DIR = path.resolve(path.dirname(_filename), "../..");
 const DATA_DIR = path.join(path.resolve(SERVER_DIR, ".."), "data");
-const DB_PATH = path.join(DATA_DIR, "app.db");
+const DB_PATH = process.env.SQLITE_DB_PATH || path.join(DATA_DIR, "app.db");
 
 let db: Database | null = null;
 const ensuredTables = new Set<string>();
 
+/** 常用业务字段的 JSON 表达式索引（只读增强，绝不改写原表结构与已有数据） */
+const COLLECTION_INDEXES: Record<string, string[]> = {
+    c_order: ["chat_id", "external_id", "customer_id", "case_id"],
+    c_accountpool: ["order_id", "email"],
+    c_confirmation: ["order_id", "customer_id", "status", "token"],
+    c_conversation: ["chat_id", "msgid"],
+    c_chat: ["chat_id"],
+    c_chatmember: ["chat_id", "wechat_id"],
+    c_robottask: ["order_id", "account_id", "status"],
+    c_emaillink: ["email_id", "customer_id"],
+    c_job: ["order_id", "status", "task_id"],
+    c_customer: ["email", "phone", "passport_no", "name"],
+    c_account: ["email", "wechat_id"],
+    c_config: ["key"],
+    c_material: ["order_id", "customer_id"],
+    c_submission: ["form_key", "key"],
+    c_contract: ["previous_id", "status"],
+    c_contractsigner: ["contract_id", "name"],
+    c_contractmember: ["name"],
+    c_surveyfield: ["form_name"],
+    c_surveyradio: ["field_id"],
+    c_surveyrecord: ["item_id", "field_id"],
+    c_surveysetting: ["key"],
+};
+
 function getDb(): Database {
     if (db) return db;
-    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dir = path.dirname(DB_PATH);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
     db = new Database(DB_PATH);
     db.exec("PRAGMA journal_mode = WAL;");
     db.exec("PRAGMA synchronous = NORMAL;");
@@ -32,7 +58,8 @@ function tableName(collection: string): string {
 
 function ensureTable(name: string): void {
     if (ensuredTables.has(name)) return;
-    getDb().exec(
+    const conn = getDb();
+    conn.exec(
         `CREATE TABLE IF NOT EXISTS "${name}" (
             id TEXT PRIMARY KEY,
             data TEXT NOT NULL,
@@ -41,6 +68,16 @@ function ensureTable(name: string): void {
             delete_time INTEGER
         )`,
     );
+    try {
+        conn.exec(`CREATE INDEX IF NOT EXISTS "idx_${name}_delete_time" ON "${name}" (delete_time)`);
+        for (const field of COLLECTION_INDEXES[name] || []) {
+            conn.exec(
+                `CREATE INDEX IF NOT EXISTS "idx_${name}_j_${field}" ON "${name}" (json_extract(data, '$.${field}'))`,
+            );
+        }
+    } catch (e) {
+        console.warn(`[sqlite] ensure indexes skipped for ${name}:`, e);
+    }
     ensuredTables.add(name);
 }
 
@@ -103,6 +140,42 @@ function scan(name: string, reverse: boolean): Row[] {
     return getDb().prepare(sql).all() as Row[];
 }
 
+const SAFE_JSON_KEY = /^[a-zA-Z_][a-zA-Z0-9_]*$/;
+
+function buildSqlFilter(
+    where: Record<string, any> | undefined,
+    opts: { includeDeleted?: boolean; since?: number },
+): { clause: string; params: any[]; fullyPushed: boolean } {
+    const conds: string[] = [];
+    const params: any[] = [];
+    let fullyPushed = true;
+
+    if (!opts.includeDeleted) conds.push("delete_time IS NULL");
+    if (opts.since !== undefined) {
+        conds.push("create_time >= ?");
+        params.push(opts.since);
+    }
+
+    for (const [key, val] of Object.entries(where || {})) {
+        if (val === undefined || val === "") continue;
+        if (key === "id" && (typeof val === "string" || typeof val === "number")) {
+            conds.push("id = ?");
+            params.push(val);
+        } else if (SAFE_JSON_KEY.test(key) && (typeof val === "string" || typeof val === "number")) {
+            conds.push(`json_extract(data, '$.${key}') = ?`);
+            params.push(val);
+        } else {
+            fullyPushed = false;
+        }
+    }
+
+    return {
+        clause: conds.length > 0 ? ` WHERE ${conds.join(" AND ")}` : "",
+        params,
+        fullyPushed,
+    };
+}
+
 export const SqliteDriver: RepositoryDriver = {
     async find(collection, where = {}, config) {
         const name = tableName(collection);
@@ -110,20 +183,13 @@ export const SqliteDriver: RepositoryDriver = {
         const since = config?.since;
         const limit = config?.limit;
         const offset = config?.offset || 0;
-        const hasFilter = Object.keys(where).length > 0;
 
-        let sql = `SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}" WHERE delete_time IS NULL`;
-        const params: any[] = [];
-        if (since !== undefined) {
-            sql += ` AND create_time >= ?`;
-            params.push(since);
-        }
-        sql += ` ORDER BY rowid DESC`;
+        const { clause, params, fullyPushed } = buildSqlFilter(where, { includeDeleted: false, since });
+        let sql = `SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid DESC`;
 
-        if (!hasFilter && limit !== undefined) {
+        if (fullyPushed && limit !== undefined) {
             sql += ` LIMIT ? OFFSET ?`;
-            params.push(limit, offset);
-            const rows = getDb().prepare(sql).all(...params) as Row[];
+            const rows = getDb().prepare(sql).all(...params, limit, offset) as Row[];
             return rows.map(parseRow);
         }
 
@@ -131,7 +197,7 @@ export const SqliteDriver: RepositoryDriver = {
         const results: Record<string, any>[] = [];
         for (const r of rows) {
             const row = parseRow(r);
-            if (!matches(row, where)) continue;
+            if (!fullyPushed && !matches(row, where)) continue;
             results.push(row);
             if (limit !== undefined && results.length >= offset + limit) break;
         }
@@ -172,9 +238,20 @@ export const SqliteDriver: RepositoryDriver = {
     },
 
     async findOne(collection, where, reverse = false) {
-        const rows = scan(tableName(collection), reverse);
+        const name = tableName(collection);
+        ensureTable(name);
+        const { clause, params, fullyPushed } = buildSqlFilter(where, { includeDeleted: false });
+        const order = reverse ? "DESC" : "ASC";
+        if (fullyPushed) {
+            const r = getDb()
+                .prepare(`SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid ${order} LIMIT 1`)
+                .get(...params) as Row | null;
+            return r ? parseRow(r) : null;
+        }
+        const rows = getDb()
+            .prepare(`SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid ${order}`)
+            .all(...params) as Row[];
         for (const r of rows) {
-            if (r.delete_time) continue;
             const row = parseRow(r);
             if (matches(row, where)) return row;
         }
@@ -182,7 +259,18 @@ export const SqliteDriver: RepositoryDriver = {
     },
 
     async findIgnoreDelete(collection, where) {
-        const rows = scan(tableName(collection), false);
+        const name = tableName(collection);
+        ensureTable(name);
+        const { clause, params, fullyPushed } = buildSqlFilter(where, { includeDeleted: true });
+        if (fullyPushed) {
+            const r = getDb()
+                .prepare(`SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid ASC LIMIT 1`)
+                .get(...params) as Row | null;
+            return r ? parseRow(r) : null;
+        }
+        const rows = getDb()
+            .prepare(`SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid ASC`)
+            .all(...params) as Row[];
         for (const r of rows) {
             const row = parseRow(r);
             if (matches(row, where)) return row;

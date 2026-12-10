@@ -1,4 +1,6 @@
 import { getIntegration } from "./integration-settings";
+import * as contractSvc from "../modules/contract/contract.service";
+
 export interface ContractSheet {
     id: string;
     title: string;
@@ -16,58 +18,36 @@ interface QuickPayload {
     internal_min: number;
 }
 
-function readConfig(): { baseUrl: string; apiKey: string; signers: string[] } {
-    const p = getIntegration("contract");
-    return {
-        baseUrl: p.baseUrl.replace(/\/+$/, ""),
-        apiKey: p.secret,
-        // 不再兜底到硬编码名单：那些 id 在合同服务里未必存在，会变成「缺乏内部人员」
-        signers: p.signers
-            ? p.signers.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean)
-            : [],
-    };
-}
-
 export function internalSigners(): string[] {
-    return readConfig().signers;
-}
-
-export function isContractConfigured(): boolean {
     const p = getIntegration("contract");
-    return p.enabled && !!p.secret;
+    return p.signers
+        ? p.signers
+              .split(/[,，\s]+/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+        : [];
 }
 
-async function post<T = any>(path: string, body: unknown): Promise<T> {
-    const cfg = readConfig();
-    if (!cfg.apiKey) {
-        throw new Error("确认单服务未配置（API Key），请在「系统配置 → 外围系统接入」中补全");
-    }
-
-    const res = await fetch(`${cfg.baseUrl}${path}`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", token: cfg.apiKey },
-        body: JSON.stringify(body),
-    });
-    const json = (await res.json()) as any;
-    if (!json.success) throw new Error(json.message || `确认单服务返回失败：${path}`);
-    return json as T;
+/** 确认单模块已内置于本系统，无需外部 API Key 即始终就绪 */
+export function isContractConfigured(): boolean {
+    return true;
 }
 
 export async function listContractTitles(): Promise<Set<string>> {
-    const titles = new Set<string>();
-    const pageSize = 10;
-    for (let page = 1; ; page++) {
-        const r = await post<{ data: { list: any[]; total: number } }>("/api/contract/query", { page });
-        const list = r.data?.list || [];
-        for (const c of list) if (c?.title) titles.add(String(c.title));
-        if (list.length === 0 || page * pageSize >= (r.data?.total || 0)) break;
-    }
-    return titles;
+    return contractSvc.listAllContractTitles();
 }
 
 export async function createContractSheet(payload: QuickPayload): Promise<ContractSheet> {
-    const r = await post<{ data: { id: string; url: string } }>("/api/contract/quick", payload);
-    return { id: String(r.data?.id || ""), title: payload.title, url: String(r.data?.url || "") };
+    const created = await contractSvc.createContract({
+        title: payload.title,
+        content: payload.content,
+        deadline: payload.deadline,
+        external_names: payload.external_names,
+        internal_ids: payload.internal_ids,
+        external_min: payload.external_min,
+        internal_min: payload.internal_min,
+    });
+    return { id: created.id, title: created.title, url: created.url };
 }
 
 export interface ContractStatus {
@@ -78,22 +58,14 @@ export interface ContractStatus {
 
 export async function fetchContractStatus(id: string): Promise<ContractStatus | null> {
     if (!id) return null;
-    const pageSize = 10;
-    for (let page = 1; page <= 50; page++) {
-        const r = await post<{ data: { list: any[]; total: number } }>("/api/contract/query", { page, status: "all" });
-        const list = r.data?.list || [];
-        for (const c of list) {
-            if (String(c?.id) === id) {
-                return {
-                    status: String(c.status || "pending"),
-                    signed: Number(c.signed || 0),
-                    signer_total: Number(c.signer_total || 0),
-                };
-            }
-        }
-        if (list.length === 0 || page * pageSize >= (r.data?.total || 0)) break;
-    }
-    return null;
+    const full = await contractSvc.getContract(id);
+    if (!full) return null;
+    const signed = full.signers.filter((s) => s.result === "ok").length;
+    return {
+        status: full.status || "pending",
+        signed,
+        signer_total: full.signers.length,
+    };
 }
 
 export interface ContractSigner {
@@ -106,13 +78,19 @@ export interface ContractSigner {
 
 export async function deleteContractSheet(id: string): Promise<void> {
     if (!id) return;
-    await post("/api/contract/del", { id });
+    await contractSvc.deleteContract(id, true);
 }
 
 export async function fetchContractSigners(id: string): Promise<ContractSigner[]> {
     if (!id) return [];
-    const r = await post<{ data: { list: ContractSigner[] } }>("/api/contract/signers", { id });
-    return r.data?.list || [];
+    const list = await contractSvc.getSigners(id);
+    return list.map((s) => ({
+        name: s.name,
+        signer_type: s.signer_type,
+        result: s.result,
+        reason: s.reason,
+        signed_at: s.signed_at,
+    }));
 }
 
 export async function isCustomerSigned(id: string): Promise<{ signed: boolean; signedAt: number }> {

@@ -7,7 +7,6 @@ import type { CustomerEntity } from "../../../shared/modules/customer/customer.e
 import type { EmailLinkEntity } from "../../../shared/modules/email/link.entity";
 import { readMaterialBuffer, findOne as findFile } from "../file/file.service";
 import { EmailDTO, EmailDetailDTO, type EmailLinkDTO, type MailboxInfo } from "../../../shared/modules/email/email.entity";
-import { effectiveCustomers } from "../../../shared/modules/order/plugins/standard.manifest";
 
 const linkRepo = Repository.instance<EmailLinkEntity>("EmailLink");
 const customerRepo = Repository.instance<CustomerEntity>("Customer");
@@ -180,74 +179,6 @@ export async function scanCustomerLinks(limit = 100): Promise<number> {
 
 let linkIntervalId: ReturnType<typeof setInterval> | null = null;
 let linkActiveIntervalMs = 0;
-
-
-export async function orderMaterialGroups(orderId: string): Promise<Array<{
-    customer_id: string
-    applicant_name: string
-    materials: Array<{ id: string; category: string; files: Array<{ id: string; filename: string }> }>
-}>> {
-    const orderRepo = Repository.instance<any>("Order");
-    const order = await orderRepo.findOne({ id: orderId });
-    if (!order) throw "order not found";
-    const customers = effectiveCustomers(order);
-    const materialService = await import("../material/material.service");
-    const materials = await materialService.listByOrder(orderId);
-    const byCustomer = new Map<string, typeof materials>();
-    for (const m of materials) {
-        const arr = byCustomer.get(m.customer_id) || [];
-        arr.push(m);
-        byCustomer.set(m.customer_id, arr);
-    }
-    return customers.map((c) => ({
-        customer_id: c.id,
-        applicant_name: c.name || "",
-        materials: (byCustomer.get(c.id) || []).map((m) => ({
-            id: m.id,
-            category: m.category,
-            files: (m.files || []).map((f) => ({ id: f.id, filename: f.filename })),
-        })),
-    }));
-}
-
-export async function draftOrderEmail(orderId: string, instruction?: string, fileIds?: string[]): Promise<{ subject: string; draft: string }> {
-    const orderRepo = Repository.instance<any>("Order");
-    const order = await orderRepo.findOne({ id: orderId });
-    if (!order) throw "order not found";
-    const groups = await orderMaterialGroups(orderId);
-    const applicantLine = groups.map((g) => `${g.applicant_name || "未命名"}（${g.materials.map((m) => m.category).join("、") || "无材料"}）`).join("；");
-
-    let fileLine = "";
-    if (fileIds && fileIds.length > 0) {
-        const names: string[] = [];
-        for (const fid of fileIds) {
-            const f = await findFile(fid);
-            if (f) names.push(f.filename || fid);
-        }
-        fileLine = names.join("、");
-    }
-
-    if (!isLlmConfigured()) {
-        const subject = `【签证服务】${order.order_name || order.customer_name || ""} 材料发送`;
-        const draft = `<p>您好：</p><p>附件是${fileLine ? `「${fileLine}」` : "您的签证材料"}，请查收核对。</p><p>如有疑问欢迎随时联系。</p>`;
-        return { subject, draft };
-    }
-
-    const prompt = await getConfigValue<string>("email_reply_prompt");
-    const raw = await llmChat(
-        [
-            { role: "system", content: prompt },
-            {
-                role: "user",
-                content: `订单：${order.order_name || order.customer_name || ""}\n申请人：${applicantLine || "—"}\n${fileLine ? `随信附件：${fileLine}\n` : ""}${instruction ? `客服要求：${instruction}\n` : ""}请生成发送给客户的邮件正文。`,
-            },
-        ],
-        { temperature: 0.4, maxTokens: 8000 },
-    );
-    const draft = raw.trim();
-    const subject = instruction ? instruction.slice(0, 40) : `【签证服务】${order.order_name || order.customer_name || ""}`;
-    return { subject: subject || "【签证服务】材料发送", draft };
-}
 
 export function startEmailLinkJob(): void {
     if (linkIntervalId) return;

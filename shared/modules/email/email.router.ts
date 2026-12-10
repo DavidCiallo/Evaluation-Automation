@@ -58,24 +58,4 @@ export const emailRoutes = {
         request: {} as { limit?: number; auth?: string },
         response: {} as { success: boolean; data?: { matched: number }; message?: string },
     },
-    orderMaterials: {
-        path: "/order-materials",
-        request: {} as { order_id: string; auth?: string },
-        response: {} as {
-            success: boolean
-            data?: {
-                groups: Array<{
-                    customer_id: string
-                    applicant_name: string
-                    materials: Array<{ id: string; category: string; files: Array<{ id: string; filename: string }> }>
-                }>
-            }
-            message?: string
-        },
-    },
-    draftOrderEmail: {
-        path: "/draft-order-email",
-        request: {} as { order_id: string; instruction?: string; file_ids?: string[]; auth?: string },
-        response: {} as { success: boolean; data?: { subject: string; draft: string }; message?: string },
-    },
 } as const;

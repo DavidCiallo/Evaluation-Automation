@@ -59,39 +59,6 @@ export const DEFAULT_REMARK_DETECT_PROMPT = `你是一名签证客服助理。�
 - 如果有，输出 {"has_update": true, "remark": "用一句中文简要概括需要记录的信息"}
 - 不要重复记录对话中已明确的基础办签信息（国家/类型/日期/人数），只关注额外需求与特殊情况`;
 
-export const DEFAULT_ITINERARY_PROMPT = `你是资深签证行程规划师，擅长为签证申请设计合规、逻辑严密、符合签证官审核习惯的真实感行程单。
-客户将于 {date_start} 至 {date_end} 前往 {countries} 旅游，从 {departure} 出发，共 {day_count} 天。
-
-请为每一天设计行程，严格遵循以下规则：
-
-【签证合规与审查规则】：
-1. 申根签主签国逻辑：若涉及多个国家，主申请国（通常为 {countries} 中的第一个国家）的过夜晚数必须严格多于其他国家，不得出现主次倒置或中转国过夜数反超的情况。
-2. 节奏与可行性：拒绝“蜻蜓点水”式频繁跨国打卡。若行程天数 ≤ 7天，必须优先安排单国深度游或极简双国路线（跨国交通不得超过 1 次），确保每天仅安排 1-2 个核心地标，并预留合理的交通/等候时间，仅限公共交通（包括公交、地铁、船）和出租车，禁止自驾，尽量不要需要额外付费（如昂贵的景点）的项目。
-3. 真实要素闭环：每日必须有明确具体的城市、真实知名地标/活动、具体酒店名称及交通工具。出发日必须包含国际航班抵达与入住，返程日必须衔接离境国际航班。
-
-【输出要求】：
-- 只输出 JSON，不要解释文字，但需要有必要的动词衔接，不应该就只是列出景点，每天行程至少15个单词，至多30个；禁止用括号，禁止表述景点特色，禁止输出体验感、感受、情绪等主观描述
-
-输出 schema:
-{
-  "title": "行程标题，如：挪威7日深度游行程，挪威&冰岛联程游，但需要是英文",
-  "rows": [
-    {
-      "date": "24-Sep",
-      "day": 1,
-      "city_route": "Guangzhou → Oslo",
-      "activities": "Evening arrival in Oslo, check in at hotel",
-      "accommodation": "Scandic Oslo City",
-      "transportation": "International Flight"
-    }
-  ]
-}
-
-严格约束：
-- rows 必须有恰好 {day_count} 条，每天一行
-- 每条 row 的 date 必须是对应日期的 DD-MMM 短格式（如 24-Sep）
-- 所有字段必须为字符串，不得省略`;
-
 export const DEFAULT_FORM_TRANSCRIBE_PROMPT = `你是签证业务数据录入助手。下面是一份客户填写的表单数据（字段名→值）。
 请把表单内容映射为签证申请人的结构化字段，只输出 JSON，不要解释文字。
 
@@ -192,7 +159,6 @@ const DEFAULTS: Record<string, any> = {
     intent_prompt: DEFAULT_INTENT_PROMPT,
     summary_prompt: DEFAULT_SUMMARY_PROMPT,
     remark_detect_prompt: DEFAULT_REMARK_DETECT_PROMPT,
-    itinerary_prompt: DEFAULT_ITINERARY_PROMPT,
     form_transcribe_prompt: DEFAULT_FORM_TRANSCRIBE_PROMPT,
     form_min_items: 20,
     email_summarize_prompt: DEFAULT_EMAIL_SUMMARIZE_PROMPT,
@@ -245,7 +211,6 @@ const ALLOWED_KEYS = new Set([
     "intent_prompt",
     "summary_prompt",
     "remark_detect_prompt",
-    "itinerary_prompt",
     "form_transcribe_prompt",
     "form_min_items",
     "email_summarize_prompt",

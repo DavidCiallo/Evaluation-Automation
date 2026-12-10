@@ -1,8 +1,17 @@
 import { tryAutomationEvent } from "../job/event-bus";
 import Repository from "../../lib/repository";
 import { nanoid } from "nanoid";
-import type { PoolAccountEntity, PoolAccountDTO, AccountFillPlan, ApplicantPayload, PoolPlatform, PoolVoucher } from "../../../shared/modules/account-pool/account-pool.entity";
-import { toPoolAccountDTO } from "../../../shared/modules/account-pool/account-pool.entity";
+import type {
+    PoolAccountEntity,
+    PoolAccountDTO,
+    AccountFillPlan,
+    ApplicantPayload,
+    PoolPlatform,
+    PoolVoucher,
+    VisaProgressStatus,
+    VisaStatusEvent,
+} from "../../../shared/modules/account-pool/account-pool.entity";
+import { toPoolAccountDTO, visaProgressLabel } from "../../../shared/modules/account-pool/account-pool.entity";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
 import { effectiveCustomers } from "../../../shared/modules/order/plugins/standard.manifest";
 import type { OrderCustomerInfo } from "../../../shared/modules/order/plugins/standard.manifest";
@@ -93,7 +102,7 @@ export async function planAccounts(orderId: string): Promise<PoolAccountEntity[]
 
     let mailbox: Awaited<ReturnType<typeof emailClient.pickFreeMailbox>> = null;
     try {
-        mailbox = await emailClient.pickFreeMailbox("163.com");
+        mailbox = await emailClient.pickFreeMailbox(["icloud.com", "163.com"]);
     } catch (e: any) {
         console.error("[account-pool] 取邮箱失败，留空由客服手填:", e?.message || e);
     }
@@ -144,6 +153,10 @@ export async function upsertAccount(
         actual_place?: string;
         vouchers?: PoolVoucher[];
         appointment_vouchers?: PoolVoucher[];
+        visa_status?: VisaProgressStatus;
+        visa_courier?: string;
+        visa_tracking_no?: string;
+        clear_visa_alert?: boolean;
         remark?: string;
     },
 ): Promise<PoolAccountEntity> {
@@ -168,6 +181,29 @@ export async function upsertAccount(
     if (patch.appointment_vouchers !== undefined) {
         await repo.update({ id }, { appointment_vouchers: patch.appointment_vouchers });
     }
+    if (patch.visa_status !== undefined && patch.visa_status !== (row.visa_status || "pending")) {
+        const now = Date.now();
+        const event: VisaStatusEvent = {
+            id: nanoid(8),
+            status: patch.visa_status,
+            time: now,
+            source: "manual",
+            summary: `人工更新为「${visaProgressLabel(patch.visa_status)}」`,
+            matched_by: "manual",
+        };
+        const events = [...(row.visa_events || []), event];
+        await repo.update(
+            { id },
+            {
+                visa_status: patch.visa_status,
+                visa_status_time: now,
+                visa_events: events,
+            },
+        );
+    }
+    if (patch.visa_courier !== undefined) await repo.update({ id }, { visa_courier: patch.visa_courier });
+    if (patch.visa_tracking_no !== undefined) await repo.update({ id }, { visa_tracking_no: patch.visa_tracking_no });
+    if (patch.clear_visa_alert) await repo.update({ id }, { visa_alert: null });
     if (patch.password !== undefined) await repo.update({ id }, { password: patch.password });
     if (patch.label !== undefined) await repo.update({ id }, { label: patch.label });
     if (patch.remark !== undefined) await repo.update({ id }, { remark: patch.remark });
@@ -230,6 +266,9 @@ export async function markAccountResult(
     patch: {
         email?: string;
         password?: string;
+        fv_numbers?: Record<string, string>;
+        tls_links?: string[];
+        registered_time?: number | null;
         error?: string | null;
         task_id?: string | null;
     },
@@ -239,6 +278,24 @@ export async function markAccountResult(
     const next: any = { version: (row.version || 1) + 1 };
     if (patch.email !== undefined) next.email = patch.email;
     if (patch.password !== undefined) next.password = patch.password;
+    if (patch.fv_numbers && Object.keys(patch.fv_numbers).length > 0) {
+        const merged = { ...(row.fv_numbers || {}) };
+        for (const [cid, val] of Object.entries(patch.fv_numbers)) {
+            const v = String(val || "").trim();
+            if (v) merged[cid] = v;
+        }
+        next.fv_numbers = merged;
+    }
+    if (patch.tls_links && patch.tls_links.length > 0) {
+        const existing = (row.tls_links || []).map((l) => String(l || "").trim()).filter(Boolean);
+        const merged = [...existing];
+        for (const link of patch.tls_links) {
+            const v = String(link || "").trim();
+            if (v && !merged.includes(v)) merged.push(v);
+        }
+        next.tls_links = merged;
+    }
+    if (patch.registered_time !== undefined) next.registered_time = patch.registered_time;
     if (patch.error !== undefined) next.error = patch.error;
     if (patch.task_id !== undefined) next.task_id = patch.task_id;
     await repo.update({ id }, next);

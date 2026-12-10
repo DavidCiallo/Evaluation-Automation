@@ -1,5 +1,5 @@
-import type { PoolAccountDTO, PoolPlatform, PoolVoucher } from "./account-pool.entity";
-import { POOL_PLATFORMS } from "./account-pool.entity";
+import type { PoolAccountDTO, PoolPlatform, PoolVoucher, VisaProgressStatus } from "./account-pool.entity";
+import { POOL_PLATFORMS, VISA_PROGRESS_STEPS } from "./account-pool.entity";
 
 export class AccountPoolListRequest {
     public order_id: string;
@@ -70,6 +70,10 @@ export class AccountPoolUpsertRequest {
     public actual_place?: string;
     public vouchers?: PoolVoucher[];
     public appointment_vouchers?: PoolVoucher[];
+    public visa_status?: VisaProgressStatus;
+    public visa_courier?: string;
+    public visa_tracking_no?: string;
+    public clear_visa_alert?: boolean;
     public remark?: string;
     public auth?: string;
 
@@ -116,6 +120,14 @@ export class AccountPoolUpsertRequest {
                 upload_time: Number(v?.upload_time || Date.now()),
             }));
         }
+        if (data.visa_status !== undefined) {
+            const v = String(data.visa_status) as VisaProgressStatus;
+            if (!VISA_PROGRESS_STEPS.some((s) => s.value === v)) throw new Error(`未知签证状态：${v}`);
+            this.visa_status = v;
+        }
+        this.visa_courier = data.visa_courier !== undefined ? String(data.visa_courier).trim() : undefined;
+        this.visa_tracking_no = data.visa_tracking_no !== undefined ? String(data.visa_tracking_no).trim() : undefined;
+        this.clear_visa_alert = data.clear_visa_alert === true ? true : undefined;
         this.remark = data.remark !== undefined ? String(data.remark) : undefined;
         this.auth = data.auth;
     }
@@ -193,6 +205,43 @@ export class AccountPoolRemoveResponse {
     public message?: string;
 
     constructor(data: { success: boolean; data?: { list: PoolAccountDTO[] }; message?: string }) {
+        this.success = data.success;
+        this.data = data.data;
+        this.message = data.message;
+    }
+}
+
+export class AccountPoolSyncVisaStatusRequest {
+    public order_id?: string;
+    public limit?: number;
+    public auth?: string;
+
+    constructor(data: any) {
+        this.order_id = data?.order_id ? String(data.order_id) : undefined;
+        this.limit = data?.limit ? Math.min(Math.max(Number(data.limit) || 100, 10), 200) : 100;
+        this.auth = data?.auth;
+    }
+
+    static self(data: any) {
+        return new AccountPoolSyncVisaStatusRequest(data);
+    }
+}
+
+export interface VisaStatusSyncResult {
+    scanned_emails: number;
+    matched_emails: number;
+    updated_accounts: number;
+    llm_calls: number;
+    alerts: number;
+    list?: PoolAccountDTO[];
+}
+
+export class AccountPoolSyncVisaStatusResponse {
+    public success: boolean;
+    public data?: VisaStatusSyncResult;
+    public message?: string;
+
+    constructor(data: { success: boolean; data?: VisaStatusSyncResult; message?: string }) {
         this.success = data.success;
         this.data = data.data;
         this.message = data.message;

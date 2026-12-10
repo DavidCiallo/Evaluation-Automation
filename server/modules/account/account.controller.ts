@@ -8,7 +8,7 @@ import {
     AccountDeleteRequest,
 } from "../../../shared/modules/account/account.interface";
 import { accountRoutes } from "../../../shared/modules/account/account.router";
-import { getIdentifyByVerify } from "../auth/auth.service";
+import { getIdentifyByVerify, hashPassword, isModernPasswordHash } from "../auth/auth.service";
 import { AccountService } from "./account.service";
 
 async function list(request: AccountListRequest) {
@@ -60,6 +60,9 @@ async function create(request: AccountCreateRequest) {
         if (!body.password) body.password = "$mock_no_login";
         if (!body.role) body.role = "agent";
     }
+    if (body.password && body.password !== "$mock_no_login" && !isModernPasswordHash(body.password)) {
+        body.password = await hashPassword(body.password);
+    }
 
     const data = await AccountService.create(body as Partial<AccountEntity>);
     if (!data) throw "create failed";
@@ -81,7 +84,15 @@ async function update(request: AccountUpdateRequest) {
     if (!request || !request.id || !request.account) {
         throw "miss params";
     }
-    const data = await AccountService.update(request.id, request.account);
+    const patch: Partial<AccountEntity> = { ...request.account };
+    if (patch.password !== undefined) {
+        if (!patch.password) {
+            delete patch.password;
+        } else if (patch.password !== "$mock_no_login" && !isModernPasswordHash(patch.password)) {
+            patch.password = await hashPassword(patch.password);
+        }
+    }
+    const data = await AccountService.update(request.id, patch);
     if (!data) {
         throw "update failed";
     }

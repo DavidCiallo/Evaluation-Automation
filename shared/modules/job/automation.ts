@@ -44,6 +44,13 @@ export const AUTOMATION_HOOKS: AutomationHookMeta[] = [
         global: false,
         stages: ["registration"],
     },
+    {
+        key: "sync_visa_status",
+        label: "同步签证状态",
+        description: "从办签邮箱扫描 TLS / VFS 进度邮件，自动更新签证状态与运单号",
+        global: false,
+        stages: ["visa_status"],
+    },
 ];
 
 export interface AutomationTriggerMeta {

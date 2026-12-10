@@ -4,9 +4,11 @@ import {
     AccountPoolListRequest,
     AccountPoolPlanRequest,
     AccountPoolRemoveRequest,
+    AccountPoolSyncVisaStatusRequest,
     AccountPoolUpsertRequest,
 } from "../../../shared/modules/account-pool/account-pool.interface";
 import * as svc from "./account-pool.service";
+import { syncVisaStatusFromEmails } from "./visa-status.service";
 
 async function list(request: AccountPoolListRequest) {
     const req = AccountPoolListRequest.self(request);
@@ -34,6 +36,10 @@ async function upsert(request: AccountPoolUpsertRequest) {
         actual_place: req.actual_place,
         vouchers: req.vouchers,
         appointment_vouchers: req.appointment_vouchers,
+        visa_status: req.visa_status,
+        visa_courier: req.visa_courier,
+        visa_tracking_no: req.visa_tracking_no,
+        clear_visa_alert: req.clear_visa_alert,
         remark: req.remark,
     });
     return { account: await svc.toDTO(row, false, row.order_id) };
@@ -51,7 +57,20 @@ async function remove(request: AccountPoolRemoveRequest) {
     return { list: rows.length > 0 ? await svc.toDTOs(rows, rows[0].order_id) : [] };
 }
 
+async function syncVisaStatus(request: AccountPoolSyncVisaStatusRequest) {
+    const req = AccountPoolSyncVisaStatusRequest.self(request);
+    const result = await syncVisaStatusFromEmails({
+        orderId: req.order_id,
+        limit: req.limit,
+    });
+    if (req.order_id) {
+        const list = await svc.attachMailboxLabels(await svc.listDTO(req.order_id, false));
+        return { ...result, list };
+    }
+    return result;
+}
+
 export const accountPoolMount = {
     routes: accountPoolRoutes,
-    handlers: { list, plan, upsert, assign, remove },
+    handlers: { list, plan, upsert, assign, remove, syncVisaStatus },
 };

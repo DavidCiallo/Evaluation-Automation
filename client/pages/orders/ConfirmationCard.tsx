@@ -72,8 +72,8 @@ function SignerLines({ id }: { id: string }) {
 
     return (
         <div className="pb-1">
-            {line("[员工]", internals)}
             {line("[客户]", externals)}
+            {internals.length > 0 && line("[员工（可选）]", internals)}
         </div>
     )
 }
@@ -163,9 +163,13 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
         }
     }
 
+    const resolveSignUrl = (url: string) =>
+        /^https?:\/\//i.test(url) ? url : `${window.location.origin}${url.startsWith("/") ? "" : "/"}${url}`
+
     const copy = async (customerName: string, url: string) => {
         const title = `NoWorry签证信息确认 - ${customerName || "未命名"}`
-        const text = `${title}，${url}，该表单信息将用于签证约位账号注册，请仔细检查后在页面下方点击确认信息无误`
+        const fullUrl = resolveSignUrl(url)
+        const text = `${title}，${fullUrl}，该表单信息将用于签证约位账号注册，请仔细检查后在页面下方点击确认信息无误`
         try {
             await navigator.clipboard.writeText(text)
             toast.success("链接已复制，可发给客户")
@@ -232,7 +236,7 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
                                             variant="ghost"
                                             size="sm"
                                             className="h-7 px-2"
-                                            onClick={() => window.open(c.sign_url!, "_blank", "noopener")}
+                                            onClick={() => window.open(resolveSignUrl(c.sign_url!), "_blank", "noopener")}
                                         >
                                             <ExternalLink className="size-3" />
                                             打开

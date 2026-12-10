@@ -21,7 +21,6 @@ const STORE_KEY = "integrations";
 const DEFAULT_BASE: Record<IntegrationProviderId, string> = {
     survey: "https://survey.noworrytourism.cn",
     mike: "https://mike.noworrytourism.cn",
-    ctrip: "https://ctrip.noworrytourism.cn",
     email: "https://email.noworrytourism.cn",
     contract: "https://contract.noworrytourism.cn",
     qixioma: "https://chat.noworrytourism.cn",
@@ -67,8 +66,8 @@ const META: Record<IntegrationProviderId, {
     signersLabel?: string | null;
 }> = {
     survey: {
-        label: "简表 survey",
-        hint: "NW 表单：发填写链接收集客户信息、回查完成状态、取结构化数据",
+        label: "简表 survey（已内置）",
+        hint: "已合并进本系统（/surveys 与 /fill），无需配置外部地址与账号即可直接使用",
         accountLabel: "登录邮箱",
         secretLabel: "登录密码",
         defaultIntervalMs: null,
@@ -80,27 +79,20 @@ const META: Record<IntegrationProviderId, {
         secretLabel: "登录口令",
         defaultIntervalMs: 10 * 60 * 1000,
     },
-    ctrip: {
-        label: "ctrip 机票任务",
-        hint: "提交乘客护照建机票搜索任务，任务产物 PDF 一键挂客户材料（需系统密码鉴权）",
-        accountLabel: null,
-        secretLabel: "系统密码",
-        defaultIntervalMs: null,
-    },
     email: {
         label: "NW 邮箱",
-        hint: "邮件中心收发/附件，以及订单发材料、收件自动关联客户档案",
+        hint: "邮件中心收发/附件、收件自动关联客户档案、自动追踪办签邮箱中的签证审理状态",
         accountLabel: "登录邮箱",
         secretLabel: "登录密码",
         defaultIntervalMs: 15 * 60 * 1000,
     },
     contract: {
-        label: "确认单 contract",
-        hint: "把客户信息整理成带签署链接的确认单，客户回签后据以解锁下一步；建单前按标题去重",
+        label: "确认单 contract（已内置）",
+        hint: "已合并进本系统（/contracts 与 /sign），无需 API Key，客户确认即生效",
         accountLabel: null,
         secretLabel: "API Key",
         defaultIntervalMs: null,
-        signersLabel: "内部签署人",
+        signersLabel: "内部签署人（可选）",
     },
     qixioma: {
         label: "企小码会话源",
@@ -136,11 +128,6 @@ function envDefaults(id: IntegrationTargetId): StoredEntry & StoredSdkEntry & { 
                 secret: process.env.MIKE_PASSWORD || "",
                 enabled: process.env.MIKE_INGEST === "off" ? false : true,
                 interval_ms: num(process.env.MIKE_INGEST_INTERVAL_MS),
-            };
-        case "ctrip":
-            return {
-                base_url: process.env.CTRIP_BASE_URL || DEFAULT_BASE.ctrip,
-                secret: process.env.CTRIP_PASSWORD || "",
             };
         case "visago":
             return {

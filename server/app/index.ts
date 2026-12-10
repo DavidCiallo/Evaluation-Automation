@@ -15,6 +15,8 @@ import { conversationMount } from "../modules/conversation/conversation.controll
 import { orderMount } from "../modules/order/order.controller";
 import { caseMount } from "../modules/case/case.controller";
 import { confirmationMount } from "../modules/confirmation/confirmation.controller";
+import { contractMount } from "../modules/contract/contract.controller";
+import { surveyMount } from "../modules/survey/survey.controller";
 import { accountPoolMount } from "../modules/account-pool/account-pool.controller";
 import { robotTaskMount } from "../modules/robot-task/robot-task.controller";
 import { formMount } from "../modules/form/form.controller";
@@ -35,6 +37,8 @@ import { startPoller } from "../modules/sync/sync.service";
 import { startMetricsJob } from "../modules/metric/metric.service";
 import { startMikeIngest } from "../modules/form/mike-ingest";
 import { startEmailLinkJob } from "../modules/email/email.service";
+import { startVisaStatusJob } from "../modules/account-pool/visa-status.service";
+import { startConfirmationSyncJob } from "../modules/confirmation/confirmation.service";
 import { startJobScheduler } from "../modules/job/job.service";
 import { startVisagoSync } from "../modules/visago/visago-sync";
 import { isWxConfigured } from "../lib/wx";
@@ -42,11 +46,30 @@ import { isWecomSeeded, seedFromWecomDb } from "../lib/seed-wecom";
 import { ensureIntegrationSettings, getIntegration } from "../lib/integration-settings";
 import { verifyToken } from "../lib/auth-guard";
 
+function readCookie(req: Request, name: string): string {
+    const raw = req.headers.get("cookie") || "";
+    for (const part of raw.split(";")) {
+        const idx = part.indexOf("=");
+        if (idx < 0) continue;
+        if (part.slice(0, idx).trim() === name) {
+            try {
+                return decodeURIComponent(part.slice(idx + 1).trim());
+            } catch {
+                return part.slice(idx + 1).trim();
+            }
+        }
+    }
+    return "";
+}
+
 function requireAuth(req: Request): string | null {
+    const url = new URL(req.url);
     const token =
         req.headers.get("Authorization")?.replace(/^Bearer\s+/i, "") ||
         req.headers.get("token") ||
         req.headers.get("x-api-key") ||
+        url.searchParams.get("token") ||
+        readCookie(req, "nw_token") ||
         "";
     return verifyToken(token);
 }
@@ -74,6 +97,8 @@ if (!sdk.pollerEnabled) {
 startMetricsJob();
 startMikeIngest();
 startEmailLinkJob();
+startVisaStatusJob();
+startConfirmationSyncJob();
 startJobScheduler();
 startVisagoSync();
 
@@ -85,7 +110,25 @@ Bun.serve({
         const url = new URL(req.url);
         const pathName = url.pathname;
 
+        if (pathName.startsWith("/uploads/") && req.method === "GET") {
+            const { serveSurveyUpload } = await import("../modules/survey/survey.service");
+            const filename = decodeURIComponent(pathName.replace("/uploads/", ""));
+            const file = serveSurveyUpload(filename);
+            if (file) {
+                return new Response(new Uint8Array(file.buffer), {
+                    headers: {
+                        "Content-Type": file.contentType,
+                        "Cache-Control": "public, max-age=86400",
+                    },
+                });
+            }
+            return new Response("Not Found", { status: 404 });
+        }
+
         if (pathName.startsWith("/api/media/") && req.method === "GET") {
+            if (!requireAuth(req)) {
+                return new Response("Unauthorized", { status: 401 });
+            }
             const { serveCachedMedia, isInlineViewable } = await import("../lib/media");
             const filename = pathName.replace("/api/media/", "");
             if (filename && !filename.includes("..")) {
@@ -126,6 +169,22 @@ Bun.serve({
         }
 
         if (pathName === "/docs" || pathName === "/api/docs" || pathName === "/api/docs.json") {
+            if (!requireAuth(req)) {
+                return new Response(
+                    pathName === "/api/docs.json"
+                        ? JSON.stringify({ success: false, message: "Authorization failed", data: null })
+                        : "Unauthorized — 请先登录系统后再访问接口文档",
+                    {
+                        status: 401,
+                        headers: {
+                            "Content-Type":
+                                pathName === "/api/docs.json"
+                                    ? "application/json; charset=utf-8"
+                                    : "text/plain; charset=utf-8",
+                        },
+                    },
+                );
+            }
             const { collectApiRoutes, collectPluginActions, renderApiDocs, apiDocsJson } = await import("./api-docs");
             const serverMounts = [
                 authMount,
@@ -134,6 +193,8 @@ Bun.serve({
                 conversationMount,
                 caseMount,
                 confirmationMount,
+                contractMount,
+                surveyMount,
                 accountPoolMount,
                 robotTaskMount,
                 formMount,
@@ -172,6 +233,8 @@ Bun.serve({
             conversationMount,
             caseMount,
             confirmationMount,
+            contractMount,
+            surveyMount,
             accountPoolMount,
             robotTaskMount,
             formMount,

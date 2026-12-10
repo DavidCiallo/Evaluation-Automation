@@ -93,7 +93,12 @@ export class RobotTaskCallbackRequest {
     public external_task_id?: string | null;
     public results?: RobotApplicationResult[];
     public error?: string | null;
-    public account?: { email?: string; password?: string };
+    public account?: {
+        email?: string;
+        password?: string;
+        fv_numbers?: Record<string, string>;
+        tls_links?: string[];
+    };
     public auth?: string;
 
     constructor(data: any) {

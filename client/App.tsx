@@ -10,6 +10,10 @@ import { ThemeProvider } from "@/client/components/theme-provider";
 import { Toaster } from "@/client/components/ui/sonner";
 import { AdminLayout } from "@/client/components/admin/layout";
 import { AuthPage } from "./pages/auth/AuthPage";
+import { SignPage } from "./pages/sign/SignPage";
+import { ContractsPage } from "./pages/contracts/ContractsPage";
+import { FillPage } from "./pages/fill/FillPage";
+import { SurveysPage } from "./pages/surveys/SurveysPage";
 import { AccountPage } from "./pages/account/AccountPage";
 import { DashboardPage } from "./pages/dashboard/DashboardPage";
 import { WorkbenchPage } from "./pages/workbench/WorkbenchPage";
@@ -39,6 +43,8 @@ export default function App() {
             <Router>
                 <Routes>
                     <Route path="/auth" element={<AuthPage />} />
+                    <Route path="/sign" element={<SignPage />} />
+                    <Route path="/fill" element={<FillPage />} />
                     <Route element={<PrivateRoute />}>
                         <Route element={<AdminLayout />}>
                             <Route path="/" element={<Navigate to="/dashboard" replace />} />
@@ -49,6 +55,8 @@ export default function App() {
                             <Route path="/cases/:id" element={<CaseDetailPage />} />
                             <Route path="/orders" element={<OrdersPage />} />
                             <Route path="/orders/:id" element={<OrderDetailPage />} />
+                            <Route path="/contracts" element={<ContractsPage />} />
+                            <Route path="/surveys" element={<SurveysPage />} />
                             <Route path="/customers" element={<CustomerPage />} />
                             <Route path="/emails" element={<EmailsPage />} />
                             <Route path="/jobs" element={<JobsPage />} />

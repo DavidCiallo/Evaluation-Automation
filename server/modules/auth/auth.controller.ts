@@ -23,7 +23,13 @@ async function login(request: LoginRequest) {
     if (!token) {
         throw "账号或密码错误";
     }
-    return { token };
+    return new Response(JSON.stringify({ success: true, message: "", data: { token } }), {
+        headers: {
+            "Content-Type": "application/json",
+            "Access-Control-Allow-Origin": "*",
+            "Set-Cookie": `nw_token=${encodeURIComponent(token)}; Path=/; SameSite=Lax; Max-Age=86400`,
+        },
+    });
 }
 
 export const authMount = {

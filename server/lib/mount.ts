@@ -12,6 +12,12 @@ export const PUBLIC_PATHS = new Set<string>([
     "/api/auth/alive",
     "/api/confirmation/fetch",
     "/api/confirmation/submit",
+    "/api/contract/entry",
+    "/api/contract/sign",
+    "/api/survey/history",
+    "/api/survey/submit",
+    "/api/survey/complete",
+    "/api/survey/upload",
     "/api/robot-task/callback",
 ]);
 

@@ -1,11 +1,14 @@
 import Repository from "../../lib/repository";
-import { isCustomerSigned, fetchContractStatus } from "../../lib/contract-client";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
-import type { MaterialLineEntity } from "../../../shared/modules/material/material.entity";
 import type { ConfirmationEntity } from "../../../shared/modules/confirmation/confirmation.entity";
 import type { PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
 import { evaluateStoredForms } from "../form/form-check";
-import { outputGaps, isRegistrationDone } from "../../../shared/modules/account-pool/account-pool.entity";
+import {
+    outputGaps,
+    isRegistrationDone,
+    isVisaStatusReady,
+    visaProgressLabel,
+} from "../../../shared/modules/account-pool/account-pool.entity";
 import {
     ORDER_STAGES,
     ORDER_REQUIREMENT_LABEL,
@@ -21,10 +24,8 @@ import {
     type StandardPluginData,
     type OrderCustomerInfo,
     type FormAssignment,
-    type TripTask,
 } from "../../../shared/modules/order/plugins/standard.manifest";
 
-const materialRepo: Repository<MaterialLineEntity> = Repository.instance("Material");
 const confirmationRepo: Repository<ConfirmationEntity> = Repository.instance("Confirmation");
 const accountPoolRepo: Repository<PoolAccountEntity> = Repository.instance("AccountPool");
 
@@ -51,44 +52,11 @@ const REQUIRED_CUSTOMER_FIELDS: Array<{ key: keyof OrderCustomerInfo; label: str
     { key: "destination", label: "目的地" },
 ];
 
-async function refreshConfirmedFromService(rows: ConfirmationEntity[]): Promise<void> {
-    const before = new Map(rows.map((e) => [e.id, e.status]));
-    await syncConfirmedFromService(rows);
-    const { triggerForReceivedConfirmations } = await import("../form/submission-sync.service");
-    await triggerForReceivedConfirmations(before);
-}
-
-async function syncConfirmedFromService(rows: ConfirmationEntity[]): Promise<void> {
-    for (const e of rows) {
-        if (e.status !== "pending" || !e.token) continue;
-        let state;
-        try {
-            state = await fetchContractStatus(e.token);
-        } catch {
-            continue;
-        }
-        if (!state || state.status !== "confirmed") continue;
-
-        let at = 0;
-        try {
-            at = (await isCustomerSigned(e.token)).signedAt || 0;
-        } catch {
-        }
-        const when = at || Date.now();
-        await confirmationRepo.atomicPatch({ id: e.id }, (row) => {
-            if (!row || row.status !== "pending") return null;
-            return { status: "signed", signed_time: when, version: row.version + 1 };
-        });
-        e.status = "signed";
-        e.signed_time = when;
-    }
-}
-
 async function evalRequirement(
     key: OrderRequirementKey,
-    ctx: { order: OrderEntity; materials: MaterialLineEntity[] },
+    ctx: { order: OrderEntity; accounts: PoolAccountEntity[]; confirmations: ConfirmationEntity[] },
 ): Promise<OrderRequirementView> {
-    const { order, materials } = ctx;
+    const { order, accounts, confirmations } = ctx;
     const customers = effectiveCustomers(order);
     const base = { key, label: ORDER_REQUIREMENT_LABEL[key] };
     const done = (met: boolean, detail: string | null = null): OrderRequirementView => ({ ...base, met, detail });
@@ -134,8 +102,7 @@ async function evalRequirement(
         }
 
         case "confirmations_signed": {
-            const rows = await confirmationRepo.find({ order_id: order.id });
-            await refreshConfirmedFromService(rows);
+            const rows = confirmations;
             const signed = new Set(rows.filter((r) => r.status === "signed").map((r) => r.customer_id));
             const pending = customers.filter((c) => !signed.has(c.id));
             if (customers.length === 0) return done(false, "尚无客户名单");
@@ -149,7 +116,6 @@ async function evalRequirement(
         }
 
         case "accounts_allocated": {
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
             if (customers.length === 0) return done(false, "尚无客户名单，先确认客户");
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
 
@@ -175,7 +141,6 @@ async function evalRequirement(
         }
 
         case "accounts_registered": {
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
 
             const missing = accounts.filter((a) => !a.email || !a.password);
@@ -197,7 +162,6 @@ async function evalRequirement(
         }
 
         case "appointments_booked": {
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
 
             const booked = accounts.filter((a) => String(a.actual_place || "").trim());
@@ -212,31 +176,23 @@ async function evalRequirement(
             return done(false, detail);
         }
 
-        case "itinerary_exists": {
-            const std = stdData(order);
-            const itineraries = std.itineraries || [];
-            const trips = std.tripTasks || [];
-            if (itineraries.length > 0 || trips.length > 0) return done(true);
-            return done(false, "尚未生成行程单，也未创建机票任务");
-        }
-
-        case "materials_received": {
-            if (customers.length === 0) return done(false, "尚无客户名单");
-            const required = materials.filter((m) => m.required);
-            if (required.length === 0) return done(true, "无必备材料行");
-            const missing = required.filter((m) => !m.received);
-            if (missing.length === 0) return done(true);
-            const byCustomer = new Map<string, number>();
-            for (const m of missing) byCustomer.set(m.customer_id, (byCustomer.get(m.customer_id) || 0) + 1);
-            const names = customers
-                .filter((c) => byCustomer.has(c.id))
-                .map((c) => `${c.name || "未命名"}(${byCustomer.get(c.id)})`);
-            return done(false, `未收齐 ${missing.length} 项：${names.join("、")}`);
+        case "visa_status_ready": {
+            if (accounts.length === 0) return done(false, "尚未建立办签账号");
+            const ready = accounts.filter((a) => isVisaStatusReady(a.visa_status));
+            if (ready.length === accounts.length) return done(true);
+            const pending = accounts.filter((a) => !isVisaStatusReady(a.visa_status));
+            const summary = pending
+                .map((a) => `${a.label || `账号 ${a.seq}`}：${visaProgressLabel(a.visa_status)}`)
+                .join("；");
+            return done(false, summary);
         }
 
         case "applications_finished": {
             if (customers.length === 0) return done(false, "尚无客户名单");
-            return done(true);
+            if (accounts.length === 0) return done(false, "尚未建立办签账号");
+            const finished = accounts.filter((a) => a.visa_status === "completed");
+            if (finished.length === accounts.length) return done(true);
+            return done(false, `已取回 ${finished.length}/${accounts.length} 个账号`);
         }
 
         default:
@@ -258,7 +214,7 @@ function latestOf(ts: Array<number | null | undefined>): number | null {
 
 function deriveStageTimes(
     order: OrderEntity,
-    materials: MaterialLineEntity[],
+    accounts: PoolAccountEntity[],
     confs: ConfirmationEntity[],
     waivers: StageWaivers,
 ): Map<OrderStageId, number> {
@@ -275,10 +231,14 @@ function deriveStageTimes(
         confs.flatMap((c) => [after(c.signed_time), after(c.revoked_time)]),
     );
     if (signed) out.set("info_confirmation", signed);
-    const trip = latestOf((std.tripTasks || []).map((t) => t.create_time));
-    const mat = latestOf(materials.filter((m) => m.received).map((m) => m.update_time || null));
-    const made = latestOf([trip, mat]);
-    if (made) out.set("materials", made);
+    const visaReadyTime = latestOf(
+        accounts.filter((a) => isVisaStatusReady(a.visa_status)).map((a) => after(a.visa_status_time)),
+    );
+    if (visaReadyTime) out.set("visa_status", visaReadyTime);
+    const doneTime = latestOf(
+        accounts.filter((a) => a.visa_status === "completed").map((a) => after(a.visa_status_time)),
+    );
+    if (doneTime) out.set("completion", doneTime);
 
     for (const [id, w] of Object.entries(waivers)) {
         if (w?.time) out.set(id as OrderStageId, w.time);
@@ -288,17 +248,17 @@ function deriveStageTimes(
 
 
 export async function evaluateOrderStages(order: OrderEntity): Promise<OrderStageEvaluation> {
-    const materials = await materialRepo.find({ order_id: order.id });
+    const accounts = await accountPoolRepo.find({ order_id: order.id });
     const waivers = getStageWaivers(order);
     const confs = await confirmationRepo.find({ order_id: order.id });
-    const stageTimes = deriveStageTimes(order, materials, confs, waivers);
+    const stageTimes = deriveStageTimes(order, accounts, confs, waivers);
     const clockEnd = order.cancelled_at ?? Date.now();
 
     const stageResults: Array<{ id: OrderStageId; reqs: OrderRequirementView[] }> = [];
     for (const stage of ORDER_STAGES) {
         const reqs: OrderRequirementView[] = [];
         for (const key of stage.requirements) {
-            reqs.push(await evalRequirement(key, { order, materials }));
+            reqs.push(await evalRequirement(key, { order, accounts, confirmations: confs }));
         }
         stageResults.push({ id: stage.id, reqs });
     }

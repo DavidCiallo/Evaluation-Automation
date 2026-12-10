@@ -74,7 +74,12 @@ export async function applyCallback(input: {
     external_task_id?: string | null;
     results?: RobotApplicationResult[];
     error?: string | null;
-    account?: { email?: string; password?: string };
+    account?: {
+        email?: string;
+        password?: string;
+        fv_numbers?: Record<string, string>;
+        tls_links?: string[];
+    };
 }): Promise<{ task: RobotTaskEntity; applied: boolean }> {
     const task = await findOne(input.id);
     if (!task) throw new Error("任务不存在");
@@ -101,9 +106,30 @@ export async function applyCallback(input: {
     patch.results = input.results || [];
 
     if (succeeded) {
-        const acctPatch: any = { error: null };
+        const acctPatch: Parameters<typeof accountService.markAccountResult>[1] = {
+            error: null,
+            registered_time: Date.now(),
+        };
         if (input.account?.email) acctPatch.email = input.account.email;
         if (input.account?.password) acctPatch.password = input.account.password;
+
+        const fvNumbers: Record<string, string> = { ...(input.account?.fv_numbers || {}) };
+        const tlsLinks: string[] = [...(input.account?.tls_links || [])];
+        for (const r of input.results || []) {
+            if (!r?.success) continue;
+            const fv = String(r.fv_number || "").trim();
+            if (fv && r.customer_id) fvNumbers[r.customer_id] = fv;
+            const tls = String(r.tls_link || "").trim();
+            if (tls) tlsLinks.push(tls);
+            const ref = String(r.external_ref || "").trim();
+            if (ref) {
+                if (/^https?:\/\//i.test(ref)) tlsLinks.push(ref);
+                else if (r.customer_id && !fvNumbers[r.customer_id]) fvNumbers[r.customer_id] = ref;
+            }
+        }
+        if (Object.keys(fvNumbers).length > 0) acctPatch.fv_numbers = fvNumbers;
+        if (tlsLinks.length > 0) acctPatch.tls_links = tlsLinks;
+
         await accountService.markAccountResult(task.account_id, acctPatch);
     } else {
         await accountService.markAccountResult(task.account_id, {
