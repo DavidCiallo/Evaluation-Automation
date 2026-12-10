@@ -125,6 +125,7 @@ async function recordList(req: any) {
         page: Number(req?.page || 1),
         page_size: Number(req?.page_size || 10),
         search: req?.search ? String(req.search) : "",
+        only_noted: req?.only_noted === true,
     });
 }
 

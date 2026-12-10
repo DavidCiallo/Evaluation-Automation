@@ -100,7 +100,7 @@ export async function getFormBriefList(): Promise<SurveyFormBrief[]> {
     const allFields = await fieldRepo.find({}, { limit: 10000 });
     const formMap = new Map<
         string,
-        { fields: SurveyFieldEntity[]; recordsNum: number; lastSubmit: number }
+        { fields: SurveyFieldEntity[]; recordsNum: number; notedNum: number; lastSubmit: number }
     >();
 
     for (const f of allFields) {
@@ -108,7 +108,7 @@ export async function getFormBriefList(): Promise<SurveyFormBrief[]> {
         if (!name) continue;
         let entry = formMap.get(name);
         if (!entry) {
-            entry = { fields: [], recordsNum: 0, lastSubmit: 0 };
+            entry = { fields: [], recordsNum: 0, notedNum: 0, lastSubmit: 0 };
             formMap.set(name, entry);
         }
         entry.fields.push(f);
@@ -137,12 +137,38 @@ export async function getFormBriefList(): Promise<SurveyFormBrief[]> {
         }
     }
 
+    const noteStats = db
+        .query(
+            `SELECT json_extract(f.data, '$.form_name') AS form_name,
+                    COUNT(DISTINCT json_extract(n.data, '$.item_id')) AS noted_num
+             FROM c_surveyrecord n
+             JOIN c_surveyrecord r ON json_extract(r.data, '$.item_id') = json_extract(n.data, '$.item_id')
+             JOIN c_surveyfield f ON f.id = json_extract(r.data, '$.field_id')
+             WHERE n.delete_time IS NULL
+               AND r.delete_time IS NULL
+               AND f.delete_time IS NULL
+               AND json_extract(n.data, '$.field_id') = ?
+               AND (
+                   json_array_length(COALESCE(json_extract(n.data, '$.notes'), '[]')) > 0
+                   OR TRIM(COALESCE(CAST(json_extract(n.data, '$.field_value') AS TEXT), '')) != ''
+               )
+             GROUP BY json_extract(f.data, '$.form_name')`,
+        )
+        .all(RECORD_NOTE_FIELD_ID) as Array<{ form_name: string | null; noted_num: number }>;
+
+    for (const ns of noteStats) {
+        const name = String(ns.form_name || "").trim();
+        const entry = formMap.get(name);
+        if (entry) entry.notedNum = Number(ns.noted_num || 0);
+    }
+
     const out: SurveyFormBrief[] = [];
     for (const [form_name, entry] of formMap.entries()) {
         entry.fields.sort((a, b) => (a.position || 0) - (b.position || 0));
         out.push({
             form_name,
             records_num: entry.recordsNum,
+            noted_num: entry.notedNum,
             last_submit: entry.lastSubmit,
             first_field_id: entry.fields[0]?.id || null,
             field_count: entry.fields.length,
@@ -577,6 +603,7 @@ export async function getAllRecords(input: {
     page?: number;
     page_size?: number;
     search?: string;
+    only_noted?: boolean;
 }): Promise<{ records: SurveyGroupedRecord[]; fields: SurveyFieldEntity[]; total: number }> {
     ensureSqliteTable("SurveyField");
     ensureSqliteTable("SurveyRecord");
@@ -591,6 +618,28 @@ export async function getAllRecords(input: {
     const pageSize = Math.max(1, Math.min(100, Number(input.page_size || 10)));
     const offset = (page - 1) * pageSize;
     const needle = String(input.search || "").trim().toLowerCase();
+    const onlyNoted = input.only_noted === true;
+
+    let notedFilterClause = "";
+    let notedFilterArgs: any[] = [];
+    if (onlyNoted) {
+        const notedItems = db
+            .query(
+                `SELECT DISTINCT json_extract(data, '$.item_id') AS item_id
+                 FROM c_surveyrecord
+                 WHERE delete_time IS NULL
+                   AND json_extract(data, '$.field_id') = ?
+                   AND (
+                       json_array_length(COALESCE(json_extract(data, '$.notes'), '[]')) > 0
+                       OR TRIM(COALESCE(CAST(json_extract(data, '$.field_value') AS TEXT), '')) != ''
+                   )`,
+            )
+            .all(RECORD_NOTE_FIELD_ID) as Array<{ item_id: string }>;
+        const nids = notedItems.map((x) => x.item_id).filter(Boolean);
+        if (nids.length === 0) return { records: [], fields, total: 0 };
+        notedFilterClause = ` AND json_extract(data, '$.item_id') IN (${nids.map(() => "?").join(",")})`;
+        notedFilterArgs = nids;
+    }
 
     let total = 0;
     let pageItems: Array<{ item_id: string; submit_time: number }> = [];
@@ -600,9 +649,9 @@ export async function getAllRecords(input: {
             .query(
                 `SELECT COUNT(DISTINCT json_extract(data, '$.item_id')) AS total
                  FROM c_surveyrecord
-                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})`,
+                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})${notedFilterClause}`,
             )
-            .get(...fieldIds) as { total: number } | null;
+            .get(...fieldIds, ...notedFilterArgs) as { total: number } | null;
         total = Number(cntRow?.total || 0);
         if (total === 0) return { records: [], fields, total: 0 };
 
@@ -611,12 +660,12 @@ export async function getAllRecords(input: {
                 `SELECT json_extract(data, '$.item_id') AS item_id,
                         MAX(COALESCE(update_time, create_time, 0)) AS submit_time
                  FROM c_surveyrecord
-                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})
+                 WHERE delete_time IS NULL AND json_extract(data, '$.field_id') IN (${ph})${notedFilterClause}
                  GROUP BY json_extract(data, '$.item_id')
                  ORDER BY submit_time DESC
                  LIMIT ? OFFSET ?`,
             )
-            .all(...fieldIds, pageSize, offset) as Array<{ item_id: string; submit_time: number }>;
+            .all(...fieldIds, ...notedFilterArgs, pageSize, offset) as Array<{ item_id: string; submit_time: number }>;
     } else {
         // 找出匹配 radio 名称对应的 radio_id，支持按选项中文搜索
         const matchedRadioIds: string[] = [];
@@ -644,7 +693,11 @@ export async function getAllRecords(input: {
             )
             .all(...fieldIds, RECORD_NOTE_FIELD_ID, likePat, likePat, likePat, ...radioArgs) as Array<{ item_id: string }>;
 
-        const matchedSet = matchedRows.map((r) => r.item_id).filter(Boolean);
+        let matchedSet = matchedRows.map((r) => r.item_id).filter(Boolean);
+        if (onlyNoted) {
+            const allow = new Set(notedFilterArgs);
+            matchedSet = matchedSet.filter((id) => allow.has(id));
+        }
         if (matchedSet.length === 0) return { records: [], fields, total: 0 };
 
         // 限制只返回属于当前表单的 item_id（避免仅命中 __record_note__ 却属于其他表单）

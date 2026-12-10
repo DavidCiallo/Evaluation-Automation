@@ -104,6 +104,7 @@ export interface SurveySettingEntity {
 export interface SurveyFormBrief {
     form_name: string;
     records_num: number;
+    noted_num?: number;
     last_submit: number;
     first_field_id: string | null;
     field_count: number;

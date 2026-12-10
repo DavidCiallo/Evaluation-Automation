@@ -130,7 +130,7 @@ export const surveyRoutes = {
     },
     recordList: {
         path: "/record-list",
-        request: {} as { form_name: string; page?: number; page_size?: number; search?: string; auth?: string },
+        request: {} as { form_name: string; page?: number; page_size?: number; search?: string; only_noted?: boolean; auth?: string },
         response: {} as {
             success: boolean;
             data?: { records: SurveyGroupedRecord[]; fields: SurveyFieldEntity[]; total: number };
