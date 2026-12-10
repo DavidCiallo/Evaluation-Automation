@@ -171,6 +171,29 @@ async function mikeSync(req: any) {
     });
 }
 
+async function mikeSchemaSync(req: any) {
+    if (!req?.form_name) throw "form_name is required";
+    return svc.syncMikeSchema({
+        form_name: String(req.form_name),
+        fields: Array.isArray(req.fields) ? req.fields : [],
+        subtitle: req?.subtitle ? String(req.subtitle) : undefined,
+    });
+}
+
+async function mikePendingNotes() {
+    const list = await svc.getPendingMikeNotes();
+    return { list };
+}
+
+async function mikeNoteSynced(req: any) {
+    if (!req?.item_id || !req?.note_id) throw "item_id and note_id are required";
+    return svc.markMikeNoteSynced({
+        item_id: String(req.item_id),
+        note_id: String(req.note_id),
+        mike_note_id: req?.mike_note_id ? String(req.mike_note_id) : undefined,
+    });
+}
+
 export const surveyMount = {
     routes: surveyRoutes,
     handlers: {
@@ -195,5 +218,8 @@ export const surveyMount = {
         recordNoteDelete,
         mikeWatermarks,
         mikeSync,
+        mikeSchemaSync,
+        mikePendingNotes,
+        mikeNoteSynced,
     },
 };

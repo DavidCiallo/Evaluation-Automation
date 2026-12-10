@@ -77,6 +77,8 @@ export interface SurveyNoteEntry {
     author?: string;
     author_email?: string;
     create_time: number;
+    mike_sync_status?: "pending" | "synced" | "local";
+    mike_note_id?: string;
 }
 
 export interface SurveyRecordEntity {
@@ -151,6 +153,40 @@ export interface MikeSyncNoteInput {
     content: string;
     author?: string;
     create_time?: number;
+}
+
+export interface MikeSchemaFieldInput {
+    field_name: string;
+    field_type: SurveyFieldType;
+    required?: boolean;
+    comment?: string;
+    placeholder?: string;
+    position?: number;
+    options?: string[];
+}
+
+export interface MikeSchemaSyncInput {
+    form_name: string;
+    fields: MikeSchemaFieldInput[];
+    subtitle?: string;
+}
+
+export interface MikeSchemaSyncResult {
+    form_name: string;
+    fields_updated: number;
+    fields_created: number;
+    radios_created: number;
+}
+
+export interface PendingMikeNoteItem {
+    item_id: string;
+    submit_id: string;
+    form_id: string;
+    form_name: string;
+    note_id: string;
+    content: string;
+    author: string;
+    create_time: number;
 }
 
 export interface MikeSyncSubmissionInput {

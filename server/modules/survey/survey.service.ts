@@ -6,9 +6,12 @@ import { ensureSqliteTable, getSqliteDb } from "../../lib/repository/sqlite";
 import { codeGenerate } from "../../methods/crypto";
 import { maybeSamePerson } from "../../lib/name-match";
 import type {
+    MikeSchemaSyncInput,
+    MikeSchemaSyncResult,
     MikeSyncBatchInput,
     MikeSyncBatchResult,
     MikeWatermarkEntry,
+    PendingMikeNoteItem,
     SurveyFieldEntity,
     SurveyFieldType,
     SurveyFormBrief,
@@ -568,12 +571,14 @@ export async function addRecordNote(input: {
 
     const existing = await recordRepo.findOne({ item_id, field_id: RECORD_NOTE_FIELD_ID });
     const now = Date.now();
+    const isMikeRecord = item_id.startsWith("mk_");
     const entry: SurveyNoteEntry = {
         id: nanoid(8),
         content,
         author: input.author || "管理员",
         author_email: input.author_email || "",
         create_time: now,
+        mike_sync_status: isMikeRecord && input.author !== "麦客备注" ? "pending" : "local",
     };
 
     if (existing) {
@@ -1018,6 +1023,240 @@ export async function syncMikeBatch(input: MikeSyncBatchInput): Promise<MikeSync
         cells_upserted: cellsUpserted,
         notes_added: notesAdded,
     };
+}
+
+function normSchemaFieldName(s: string): string {
+    return String(s || "")
+        .replace(/\s+/g, "")
+        .replace(/：/g, ":")
+        .replace(/（/g, "(")
+        .replace(/）/g, ")")
+        .replace(/？/g, "?")
+        .replace(/，/g, ",")
+        .toLowerCase();
+}
+
+export async function syncMikeSchema(input: MikeSchemaSyncInput): Promise<MikeSchemaSyncResult> {
+    const formName = String(input.form_name || "").trim();
+    if (!formName) throw "form_name 不能为空";
+
+    ensureSqliteTable("SurveyField");
+    ensureSqliteTable("SurveyRadio");
+    const db = getSqliteDb();
+    const now = Date.now();
+
+    const existingFields = await getFieldList(formName);
+    const byExact = new Map<string, SurveyFieldEntity>();
+    const byNorm = new Map<string, SurveyFieldEntity>();
+    for (const f of existingFields) {
+        byExact.set(f.field_name, f);
+        byNorm.set(normSchemaFieldName(f.field_name), f);
+    }
+
+    let fieldsUpdated = 0;
+    let fieldsCreated = 0;
+    let radiosCreated = 0;
+
+    const updateFieldStmt = db.prepare(
+        `UPDATE c_surveyfield SET data = ?, update_time = ? WHERE id = ?`,
+    );
+    const insertFieldStmt = db.prepare(
+        `INSERT INTO c_surveyfield (id, data, create_time, update_time, delete_time) VALUES (?, ?, ?, ?, NULL)`,
+    );
+    const insertRadioStmt = db.prepare(
+        `INSERT INTO c_surveyradio (id, data, create_time, update_time, delete_time) VALUES (?, ?, ?, ?, NULL)`,
+    );
+
+    const tx = db.transaction(() => {
+        for (let idx = 0; idx < (input.fields || []).length; idx++) {
+            const spec = input.fields[idx];
+            if (!spec?.field_name) continue;
+            const fname = String(spec.field_name).trim();
+            const pos = spec.position != null ? Number(spec.position) : idx + 1;
+            const hit = byExact.get(fname) || byNorm.get(normSchemaFieldName(fname));
+
+            let fieldId: string;
+            let existingRadios: SurveyRadioEntity[] = [];
+
+            if (hit) {
+                fieldId = hit.id;
+                existingRadios = hit.radios || [];
+                const updated: SurveyFieldEntity = {
+                    ...hit,
+                    field_type: spec.field_type || hit.field_type,
+                    required: spec.required != null ? !!spec.required : hit.required,
+                    comment: spec.comment != null ? String(spec.comment) : hit.comment,
+                    placeholder: spec.placeholder != null ? String(spec.placeholder) : hit.placeholder,
+                    position: pos,
+                    update_time: now,
+                };
+                delete updated.radios;
+                updateFieldStmt.run(JSON.stringify(updated), now, hit.id);
+                fieldsUpdated++;
+            } else {
+                fieldId = nanoid(6);
+                const created: SurveyFieldEntity = {
+                    id: fieldId,
+                    form_name: formName,
+                    field_name: fname,
+                    field_type: spec.field_type || "text",
+                    required: !!spec.required,
+                    disabled: false,
+                    comment: spec.comment ? String(spec.comment) : "",
+                    placeholder: spec.placeholder ? String(spec.placeholder) : "",
+                    position: pos,
+                    create_time: now,
+                    update_time: now,
+                    delete_time: null,
+                };
+                insertFieldStmt.run(fieldId, JSON.stringify(created), now, now);
+                byExact.set(fname, created);
+                byNorm.set(normSchemaFieldName(fname), created);
+                fieldsCreated++;
+            }
+
+            if (Array.isArray(spec.options) && spec.options.length > 0) {
+                const existingNames = new Set(existingRadios.map((r) => String(r.radio_name || "").trim()));
+                for (const optRaw of spec.options) {
+                    const opt = String(optRaw || "").trim();
+                    if (!opt || existingNames.has(opt)) continue;
+                    const rid = nanoid(6);
+                    const rdoc: SurveyRadioEntity = {
+                        id: rid,
+                        field_id: fieldId,
+                        radio_name: opt,
+                        useful: true,
+                        create_time: now,
+                        update_time: now,
+                        delete_time: null,
+                    };
+                    insertRadioStmt.run(rid, JSON.stringify(rdoc), now, now);
+                    existingNames.add(opt);
+                    radiosCreated++;
+                }
+            }
+        }
+    });
+    tx();
+
+    if (input.subtitle) {
+        const currentTheme = await getFormTheme(formName);
+        const nextTheme: SurveyTheme = { ...currentTheme, subtitle: input.subtitle };
+        const themeKey = `form_theme:${formName}`;
+        const existingTheme = await settingRepo.findOne({ key: themeKey });
+        if (existingTheme) {
+            await settingRepo.update({ id: existingTheme.id }, { value: nextTheme });
+        } else {
+            await settingRepo.insert({
+                id: nanoid(8),
+                key: themeKey,
+                value: nextTheme,
+                create_time: now,
+                update_time: now,
+                delete_time: null,
+            });
+        }
+    }
+
+    return {
+        form_name: formName,
+        fields_updated: fieldsUpdated,
+        fields_created: fieldsCreated,
+        radios_created: radiosCreated,
+    };
+}
+
+export async function getPendingMikeNotes(): Promise<PendingMikeNoteItem[]> {
+    ensureSqliteTable("SurveyRecord");
+    ensureSqliteTable("SurveyField");
+    const db = getSqliteDb();
+
+    const rows = db
+        .query(
+            `SELECT id, data FROM c_surveyrecord
+             WHERE delete_time IS NULL
+               AND json_extract(data, '$.field_id') = ?
+               AND json_extract(data, '$.item_id') LIKE 'mk_%'`,
+        )
+        .all(RECORD_NOTE_FIELD_ID) as Array<{ id: string; data: string }>;
+
+    if (rows.length === 0) return [];
+
+    const wm = (await getMikeWatermarks()).forms;
+    const formIdByName = new Map<string, string>();
+    for (const [fid, entry] of Object.entries(wm)) {
+        if (entry?.form_name) formIdByName.set(entry.form_name, fid);
+    }
+
+    const fieldFormStmt = db.prepare(
+        `SELECT json_extract(f.data, '$.form_name') AS form_name
+         FROM c_surveyrecord r
+         JOIN c_surveyfield f ON f.id = json_extract(r.data, '$.field_id')
+         WHERE r.delete_time IS NULL
+           AND json_extract(r.data, '$.item_id') = ?
+           AND json_extract(r.data, '$.field_id') != ?
+         LIMIT 1`,
+    );
+
+    const out: PendingMikeNoteItem[] = [];
+    for (const row of rows) {
+        let doc: SurveyRecordEntity;
+        try {
+            doc = JSON.parse(row.data);
+        } catch {
+            continue;
+        }
+        const notes = extractNoteEntries(doc);
+        const pending = notes.filter((n) => n.mike_sync_status === "pending");
+        if (pending.length === 0) continue;
+
+        const itemId = String(doc.item_id || "");
+        const submitId = itemId.replace(/^mk_/, "");
+        const hit = fieldFormStmt.get(itemId, RECORD_NOTE_FIELD_ID) as { form_name?: string } | null;
+        const formName = String(hit?.form_name || "");
+        const formId = formIdByName.get(formName) || "";
+
+        for (const n of pending) {
+            out.push({
+                item_id: itemId,
+                submit_id: submitId,
+                form_id: formId,
+                form_name: formName,
+                note_id: n.id,
+                content: n.content,
+                author: n.author || "管理员",
+                create_time: n.create_time || 0,
+            });
+        }
+    }
+    return out;
+}
+
+export async function markMikeNoteSynced(input: {
+    item_id: string;
+    note_id: string;
+    mike_note_id?: string;
+}): Promise<{ ok: boolean }> {
+    const item_id = String(input.item_id || "").trim();
+    const note_id = String(input.note_id || "").trim();
+    if (!item_id || !note_id) throw "item_id 与 note_id 不能为空";
+
+    const existing = await recordRepo.findOne({ item_id, field_id: RECORD_NOTE_FIELD_ID });
+    if (!existing) return { ok: false };
+
+    const notes = extractNoteEntries(existing).map((n) => {
+        if (n.id !== note_id) return n;
+        const nextId = input.mike_note_id ? `mk_note_${input.mike_note_id}` : n.id;
+        return {
+            ...n,
+            id: nextId,
+            mike_sync_status: "synced" as const,
+            mike_note_id: input.mike_note_id || n.mike_note_id,
+        };
+    });
+
+    await recordRepo.update({ id: existing.id }, { notes });
+    return { ok: true };
 }
 
 export async function deleteRecordByItem(itemId: string): Promise<void> {

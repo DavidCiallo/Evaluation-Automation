@@ -1,7 +1,10 @@
 import type {
+    MikeSchemaSyncInput,
+    MikeSchemaSyncResult,
     MikeSyncBatchInput,
     MikeSyncBatchResult,
     MikeWatermarkEntry,
+    PendingMikeNoteItem,
     SurveyFieldEntity,
     SurveyFieldType,
     SurveyFormBrief,
@@ -161,5 +164,20 @@ export const surveyRoutes = {
         path: "/mike-sync",
         request: {} as MikeSyncBatchInput & { auth?: string },
         response: {} as { success: boolean; data?: MikeSyncBatchResult; message?: string },
+    },
+    mikeSchemaSync: {
+        path: "/mike-schema-sync",
+        request: {} as MikeSchemaSyncInput & { auth?: string },
+        response: {} as { success: boolean; data?: MikeSchemaSyncResult; message?: string },
+    },
+    mikePendingNotes: {
+        path: "/mike-pending-notes",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { list: PendingMikeNoteItem[] }; message?: string },
+    },
+    mikeNoteSynced: {
+        path: "/mike-note-synced",
+        request: {} as { item_id: string; note_id: string; mike_note_id?: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
     },
 } as const;
