@@ -131,6 +131,11 @@ export const surveyRoutes = {
         request: {} as { id: string; auth?: string },
         response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
     },
+    globalSearch: {
+        path: "/global-search",
+        request: {} as { q: string; auth?: string },
+        response: {} as { success: boolean; data?: { groups: Array<{ form_name: string; total: number }> }; message?: string },
+    },
     recordList: {
         path: "/record-list",
         request: {} as { form_name: string; page?: number; page_size?: number; search?: string; only_noted?: boolean; auth?: string },

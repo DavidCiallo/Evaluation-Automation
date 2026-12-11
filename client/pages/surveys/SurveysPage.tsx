@@ -70,6 +70,7 @@ export function SurveysPage() {
     const [recordTotal, setRecordTotal] = useState(0)
     const [recordPage, setRecordPage] = useState(1)
     const [recordSearch, setRecordSearch] = useState("")
+    const [globalHits, setGlobalHits] = useState<Array<{ form_name: string; total: number }>>([])
     const [loadingRecords, setLoadingRecords] = useState(false)
     const [viewRecord, setViewRecord] = useState<SurveyGroupedRecord | null>(null)
     const [noteDraft, setNoteDraft] = useState("")
@@ -132,16 +133,22 @@ export function SurveysPage() {
         }
         setLoadingRecords(true)
         try {
-            const res: any = await surveyApi.recordList({
-                form_name: formName,
-                page: p,
-                page_size: 10,
-                search: recordSearch.trim() || undefined,
-                auth,
-            })
+            const q = recordSearch.trim()
+            const [res, hits]: any[] = await Promise.all([
+                surveyApi.recordList({
+                    form_name: formName,
+                    page: p,
+                    page_size: 10,
+                    search: q || undefined,
+                    auth,
+                }),
+                // 同时看看别的表单有没有，避免为了一个人名逐个表单点过去
+                q ? surveyApi.globalSearch({ q, auth }) : Promise.resolve(null),
+            ])
             setRecords((res?.data?.records as SurveyGroupedRecord[]) || [])
             setRecordTotal(Number(res?.data?.total || 0))
             setRecordPage(p)
+            setGlobalHits((hits?.data?.groups as Array<{ form_name: string; total: number }>) || [])
         } catch (e: any) {
             toast.error(`加载提交记录失败: ${e?.message || ""}`)
         } finally {
@@ -515,6 +522,23 @@ export function SurveysPage() {
                                     >
                                         <RefreshCw className={`size-3.5 ${loadingRecords ? "animate-spin" : ""}`} />
                                     </Button>
+                                    {globalHits.some((h) => h.form_name !== selectedForm) && (
+                                        <span className="flex flex-wrap items-center gap-1 text-[11px]">
+                                            <span className="text-muted-foreground">其他表单命中：</span>
+                                            {globalHits
+                                                .filter((h) => h.form_name !== selectedForm)
+                                                .map((h) => (
+                                                    <button
+                                                        key={h.form_name}
+                                                        type="button"
+                                                        className="hover:bg-accent rounded border px-1.5 py-0.5"
+                                                        onClick={() => setSelectedForm(h.form_name)}
+                                                    >
+                                                        {h.form_name} · {h.total}
+                                                    </button>
+                                                ))}
+                                        </span>
+                                    )}
                                 </div>
                             )}
                         </div>

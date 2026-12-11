@@ -129,6 +129,10 @@ async function recordList(req: any) {
     });
 }
 
+async function globalSearch(req: any) {
+    return { groups: await svc.searchAcrossForms(String(req?.q || "")) };
+}
+
 async function recordDelete(req: any) {
     if (!req?.item_id) throw "item_id is required";
     await svc.deleteRecordByItem(String(req.item_id));
@@ -213,6 +217,7 @@ export const surveyMount = {
         radioUpdate,
         radioDelete,
         recordList,
+        globalSearch,
         recordDelete,
         recordNoteAdd,
         recordNoteDelete,

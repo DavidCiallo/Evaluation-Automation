@@ -623,6 +623,37 @@ export async function deleteRecordNote(input: {
     return kept;
 }
 
+/** 跨表单搜索：只回每个表单命中多少条，用于「当前表单没搜到、别的表单里有没有」 */
+export async function searchAcrossForms(q: string): Promise<Array<{ form_name: string; total: number }>> {
+    const needle = String(q || "").trim().toLowerCase();
+    if (!needle) return [];
+    ensureSqliteTable("SurveyField");
+    ensureSqliteTable("SurveyRecord");
+    const db = getSqliteDb();
+    const like = `%${needle}%`;
+    const rows = db
+        .query(
+            `SELECT json_extract(f.data, '$.form_name') AS form_name,
+                    COUNT(DISTINCT json_extract(r.data, '$.item_id')) AS total
+             FROM c_surveyrecord r
+             JOIN c_surveyfield f ON f.id = json_extract(r.data, '$.field_id')
+             WHERE r.delete_time IS NULL
+               AND f.delete_time IS NULL
+               AND json_extract(r.data, '$.field_id') != ?
+               AND (
+                   LOWER(CAST(json_extract(r.data, '$.field_value') AS TEXT)) LIKE ?
+                   OR LOWER(COALESCE(CAST(json_extract(r.data, '$.notes') AS TEXT), '')) LIKE ?
+                   OR LOWER(json_extract(r.data, '$.item_id')) LIKE ?
+               )
+             GROUP BY json_extract(f.data, '$.form_name')`,
+        )
+        .all(RECORD_NOTE_FIELD_ID, like, like, like) as Array<{ form_name: string | null; total: number }>;
+    return rows
+        .filter((r) => String(r.form_name || "").trim())
+        .map((r) => ({ form_name: String(r.form_name).trim(), total: Number(r.total || 0) }))
+        .sort((a, b) => b.total - a.total);
+}
+
 export async function getAllRecords(input: {
     form_name: string;
     page?: number;
