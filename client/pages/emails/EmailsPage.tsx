@@ -565,7 +565,7 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
 
             {/* 宽敞的邮件详情弹窗（支持 AI 摘要、回复、附件与验证码复制） */}
             <Dialog open={detailOpen} onOpenChange={(v) => { if (!v) setDetailOpen(false) }}>
-                <DialogContent className="flex max-h-[88vh] max-w-4xl flex-col">
+                <DialogContent className="flex h-[90vh] max-h-[90vh] w-[92vw] max-w-[92vw] flex-col sm:max-w-6xl">
                     <DialogHeader>
                         <div className="flex flex-wrap items-start justify-between gap-2 pr-6">
                             <DialogTitle className="text-base leading-snug">
@@ -749,7 +749,7 @@ function ReplyDialog({ open, onClose, detail, auth, onSent }: {
 
     return (
         <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
-            <DialogContent className="max-w-xl">
+            <DialogContent className="sm:max-w-2xl">
                 <DialogHeader>
                     <DialogTitle>{detail ? "回复邮件" : "发送新邮件"}</DialogTitle>
                     <DialogDescription>发件域名限 {SENDER_DOMAINS.join(" / ")}{detail ? "；可用 AI 结合原邮件起草回复。" : "。"}</DialogDescription>
