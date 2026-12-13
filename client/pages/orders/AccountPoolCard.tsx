@@ -13,6 +13,42 @@ import type { PoolAccountDTO, PoolPlatform } from "../../../shared/modules/accou
 import { POOL_PLATFORMS, PLATFORM_OUTPUT } from "../../../shared/modules/account-pool/account-pool.entity"
 import type { OrderStageView } from "../../../shared/modules/order/stage"
 
+const COUNTRY_FLAGS: Array<[RegExp, string]> = [
+    [/英国|伦敦|曼彻斯特|爱丁堡|伯明翰|uk|london/i, "🇬🇧"],
+    [/法国|巴黎|里昂|马赛|france|paris/i, "🇫🇷"],
+    [/中国|北京|上海|广州|深圳|成都|杭州|南京|武汉|西安|重庆|china/i, "🇨🇳"],
+    [/西班牙|马德里|巴塞罗那|spain/i, "🇪🇸"],
+    [/意大利|罗马|米兰|italy/i, "🇮🇹"],
+    [/德国|柏林|慕尼黑|法兰克福|germany/i, "🇩🇪"],
+    [/冰岛|雷克雅未克|iceland/i, "🇮🇸"],
+    [/挪威|奥斯陆|norway/i, "🇳🇴"],
+    [/瑞士|日内瓦|苏黎世|switzerland/i, "🇨🇭"],
+    [/荷兰|阿姆斯特丹|netherlands/i, "🇳🇱"],
+    [/希腊|雅典|greece/i, "🇬🇷"],
+    [/葡萄牙|里斯本|portugal/i, "🇵🇹"],
+    [/奥地利|维也纳|austria/i, "🇦🇹"],
+    [/比利时|布鲁塞尔|belgium/i, "🇧🇪"],
+    [/瑞典|斯德哥尔摩|sweden/i, "🇸🇪"],
+    [/丹麦|哥本哈根|denmark/i, "🇩🇰"],
+    [/芬兰|赫尔辛基|finland/i, "🇫🇮"],
+    [/美国|纽约|洛杉矶|旧金山|芝加哥|华盛顿|usa|us/i, "🇺🇸"],
+    [/日本|东京|大阪|japan/i, "🇯🇵"],
+    [/韩国|首尔|korea/i, "🇰🇷"],
+    [/澳大利亚|悉尼|墨尔本|australia/i, "🇦🇺"],
+    [/加拿大|多伦多|温哥华|canada/i, "🇨🇦"],
+    [/新西兰|奥克兰|new zealand/i, "🇳🇿"],
+    [/申根|schengen/i, "🇪🇺"],
+];
+
+function placeFlag(place: string | null | undefined): string {
+    const s = String(place || "").trim();
+    if (!s) return "";
+    for (const [re, flag] of COUNTRY_FLAGS) {
+        if (re.test(s)) return flag;
+    }
+    return "🏳️";
+}
+
 export function AccountPoolCard({
     orderId,
     order,
@@ -22,7 +58,7 @@ export function AccountPoolCard({
 }: {
     orderId: string
     order?: { visa_type?: string | null; visa_type_label?: string | null }
-    customers: Array<{ id: string; name: string }>
+    customers: Array<{ id: string; name: string; departure?: string | null; destination?: string | null }>
     stages?: OrderStageView[]
     reload?: () => void
 }) {
@@ -32,6 +68,7 @@ export function AccountPoolCard({
     const [busy, setBusy] = useState(false)
     const [revealed, setRevealed] = useState<Record<string, string>>({})
     const [newLink, setNewLink] = useState<Record<string, string>>({})
+    const [platformTab, setPlatformTab] = useState<"all" | PoolPlatform>("all")
 
     const customerName = (id: string) => customers.find((c) => c.id === id)?.name || id
     const needsFv = (a: PoolAccountDTO) => a.platforms.some((p) => PLATFORM_OUTPUT[p] === "fv_number")
@@ -155,10 +192,64 @@ export function AccountPoolCard({
                     </div>
                 )}
 
-                {accounts.map((a) => (
+                {accounts.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">
+                        <button
+                            type="button"
+                            onClick={() => setPlatformTab("all")}
+                            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                                platformTab === "all"
+                                    ? "bg-primary text-primary-foreground shadow-xs"
+                                    : "bg-muted/60 text-muted-foreground hover:bg-muted"
+                            }`}
+                        >
+                            全部 ({accounts.length})
+                        </button>
+                        {POOL_PLATFORMS.filter(
+                            (p) =>
+                                ["fv", "tls", "vfs", "bls"].includes(p.value) ||
+                                accounts.some((a) => a.platforms.includes(p.value)),
+                        ).map((p) => {
+                            const cnt = accounts.filter((a) => a.platforms.includes(p.value)).length
+                            const active = platformTab === p.value
+                            return (
+                                <button
+                                    key={p.value}
+                                    type="button"
+                                    onClick={() => setPlatformTab(p.value)}
+                                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
+                                        active
+                                            ? "bg-primary text-primary-foreground shadow-xs"
+                                            : "bg-muted/60 text-muted-foreground hover:bg-muted"
+                                    }`}
+                                >
+                                    {p.label} ({cnt})
+                                </button>
+                            )
+                        })}
+                    </div>
+                )}
+
+                {accounts
+                    .filter((a) => platformTab === "all" || a.platforms.includes(platformTab))
+                    .map((a) => {
+                        const showRoute = a.platforms.some((p) => p === "tls" || p === "vfs" || p === "bls")
+                        const refCustomer =
+                            customers.find((c) => a.customer_ids.includes(c.id)) || customers[0]
+                        const depFlag = placeFlag(refCustomer?.departure)
+                        const dstFlag = placeFlag(refCustomer?.destination)
+                        return (
                     <div key={a.id} className="space-y-3 rounded-md border px-3 py-3">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="text-sm font-medium">{a.label || `账号 ${a.seq}`}</span>
+                            {showRoute && (depFlag || dstFlag) && (
+                                <span
+                                    className="bg-muted/70 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs"
+                                    title={`${refCustomer?.departure || ""} → ${refCustomer?.destination || ""}`}
+                                >
+                                    {depFlag || "🏳️"} → {dstFlag || "🏳️"}
+                                </span>
+                            )}
                             {a.outputs_ready ? (
                                 <span className="text-xs text-emerald-600">产物已齐</span>
                             ) : (
@@ -435,7 +526,8 @@ export function AccountPoolCard({
                             emptyHint={poolBlocked || undefined}
                         />
                     </div>
-                ))}
+                        )
+                    })}
             </CardContent>
         </Card>
     )

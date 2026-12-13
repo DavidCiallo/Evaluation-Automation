@@ -519,7 +519,12 @@ export function OrderDetailPage() {
                 <AccountPoolCard
                     orderId={order.id}
                     order={order}
-                    customers={(order.applicants_detail || []).map((a) => ({ id: a.id, name: a.name }))}
+                    customers={(order.applicants_detail || []).map((a) => ({
+                        id: a.id,
+                        name: a.name,
+                        departure: a.departure,
+                        destination: a.destination,
+                    }))}
                     stages={order.stages}
                     reload={load}
                 />

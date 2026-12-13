@@ -1,10 +1,11 @@
 
-export type PoolPlatform = "fv" | "tls" | "vfs" | "es" | "other";
+export type PoolPlatform = "fv" | "tls" | "vfs" | "bls" | "es" | "other";
 
 export const POOL_PLATFORMS: { value: PoolPlatform; label: string }[] = [
     { value: "fv", label: "FV" },
     { value: "tls", label: "TLS" },
     { value: "vfs", label: "VFS" },
+    { value: "bls", label: "BLS" },
     { value: "es", label: "西班牙" },
     { value: "other", label: "其他" },
 ];
@@ -19,6 +20,7 @@ export const PLATFORM_OUTPUT: Record<PoolPlatform, PlatformOutput> = {
     fv: "fv_number",
     tls: "tls_link",
     vfs: "none",
+    bls: "none",
     es: "none",
     other: "none",
 };
