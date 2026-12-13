@@ -9,9 +9,9 @@ import {
     DialogHeader,
     DialogTitle,
 } from "../../components/ui/dialog";
-import { api } from "../../lib/api";
-import { useAuth } from "../../lib/auth";
-import { toast } from "sonner";
+import { orderApi } from "@/client/api/instance";
+import { getAuth } from "@/client/methods/auth";
+import { toast } from "@/client/components/ui/sonner";
 import {
     CheckCircle2,
     Clock,
@@ -85,7 +85,7 @@ export function MaterialsCard({
     customers: OrderCustomerInfo[];
     reload: () => Promise<void> | void;
 }) {
-    const { auth } = useAuth();
+    const auth = getAuth();
     const std = ((order?.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData) || {};
     const matMap: Record<string, OrderMaterialItem[]> = std.materials_by_customer || {};
 
@@ -97,7 +97,7 @@ export function MaterialsCard({
     const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
         setSaving(true);
         try {
-            await api.post("/api/order/set-plugin-data", {
+            await orderApi.setPluginData({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
                 data: { ...std, materials_by_customer: nextMap },
@@ -166,10 +166,16 @@ export function MaterialsCard({
                 reader.onerror = () => reject(new Error("读取文件失败"));
                 reader.readAsDataURL(file);
             });
-            const uploaded = await api.post<{ url: string; filename: string }>("/api/survey/upload", {
-                filename: file.name,
-                data: base64,
+            const resp = await fetch("/api/survey/upload", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ filename: file.name, data: base64 }),
             });
+            const json = await resp.json();
+            if (!json?.success || !json?.data?.url) {
+                throw new Error(json?.message || "上传失败");
+            }
+            const uploaded = json.data as { url: string; filename: string };
             const items = matMap[cid] || [];
             const nextItems = items.map((it) =>
                 it.id === itemId
