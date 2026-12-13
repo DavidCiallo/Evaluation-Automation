@@ -192,43 +192,80 @@ export function AccountPoolCard({
                     </div>
                 )}
 
-                {accounts.length > 0 && (
-                    <div className="flex flex-wrap items-center gap-1.5 border-b pb-2.5">
-                        <button
-                            type="button"
-                            onClick={() => setPlatformTab("all")}
-                            className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                                platformTab === "all"
-                                    ? "bg-primary text-primary-foreground shadow-xs"
-                                    : "bg-muted/60 text-muted-foreground hover:bg-muted"
-                            }`}
-                        >
-                            全部 ({accounts.length})
-                        </button>
-                        {POOL_PLATFORMS.filter(
-                            (p) =>
-                                ["fv", "tls", "vfs", "bls"].includes(p.value) ||
-                                accounts.some((a) => a.platforms.includes(p.value)),
-                        ).map((p) => {
-                            const cnt = accounts.filter((a) => a.platforms.includes(p.value)).length
-                            const active = platformTab === p.value
-                            return (
-                                <button
-                                    key={p.value}
-                                    type="button"
-                                    onClick={() => setPlatformTab(p.value)}
-                                    className={`rounded-full px-3 py-1 text-xs font-medium transition-colors ${
-                                        active
-                                            ? "bg-primary text-primary-foreground shadow-xs"
-                                            : "bg-muted/60 text-muted-foreground hover:bg-muted"
-                                    }`}
-                                >
-                                    {p.label} ({cnt})
-                                </button>
-                            )
-                        })}
-                    </div>
-                )}
+                {accounts.length > 0 && (() => {
+                    const orderDep = customers.find((c) => c.departure)?.departure || ""
+                    const orderDst = customers.find((c) => c.destination)?.destination || ""
+                    const routeStr =
+                        orderDep || orderDst
+                            ? `${placeFlag(orderDep) || "🏳️"} → ${placeFlag(orderDst) || "🏳️"}`
+                            : ""
+                    const PLATFORM_SUB: Record<string, string> = {
+                        fv: "France-Visas",
+                        tls: routeStr || "TLScontact",
+                        vfs: routeStr || "VFS Global",
+                        bls: routeStr || "BLS International",
+                        es: "西班牙",
+                        other: "其他平台",
+                    }
+                    const tabList = POOL_PLATFORMS.filter(
+                        (p) =>
+                            ["fv", "tls", "vfs", "bls"].includes(p.value) ||
+                            accounts.some((a) => a.platforms.includes(p.value)),
+                    )
+                    return (
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
+                            <button
+                                type="button"
+                                onClick={() => setPlatformTab("all")}
+                                className={`flex flex-col justify-between rounded-lg border-2 px-3.5 py-2.5 text-left transition-all ${
+                                    platformTab === "all"
+                                        ? "border-primary bg-primary/5 shadow-xs"
+                                        : "border-border bg-card hover:border-muted-foreground/40"
+                                }`}
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-sm font-semibold">全部账号</span>
+                                    <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-medium">
+                                        {accounts.length}
+                                    </span>
+                                </div>
+                                <span className="text-muted-foreground mt-1 text-xs">所有平台</span>
+                            </button>
+                            {tabList.map((p) => {
+                                const cnt = accounts.filter((a) => a.platforms.includes(p.value)).length
+                                const active = platformTab === p.value
+                                return (
+                                    <button
+                                        key={p.value}
+                                        type="button"
+                                        onClick={() => setPlatformTab(p.value)}
+                                        className={`flex flex-col justify-between rounded-lg border-2 px-3.5 py-2.5 text-left transition-all ${
+                                            active
+                                                ? "border-primary bg-primary/5 shadow-xs"
+                                                : "border-border bg-card hover:border-muted-foreground/40"
+                                        }`}
+                                    >
+                                        <div className="flex items-center justify-between gap-2">
+                                            <span className="text-sm font-semibold">{p.label}</span>
+                                            <span
+                                                className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                                                    active
+                                                        ? "bg-primary text-primary-foreground"
+                                                        : "bg-muted text-muted-foreground"
+                                                }`}
+                                            >
+                                                {cnt}
+                                            </span>
+                                        </div>
+                                        <span className="text-muted-foreground mt-1 truncate text-xs">
+                                            {PLATFORM_SUB[p.value] || p.label}
+                                        </span>
+                                    </button>
+                                )
+                            })}
+                        </div>
+                    )
+                })()}
 
                 {accounts
                     .filter((a) => platformTab === "all" || a.platforms.includes(platformTab))
