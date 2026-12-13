@@ -840,7 +840,7 @@ export function SurveysPage() {
             </Dialog>
 
             <Dialog open={!!viewRecord} onOpenChange={(o) => { if (!o) { setViewRecord(null); setNoteDraft("") } }}>
-                <DialogContent className="max-w-2xl">
+                <DialogContent className="flex max-h-[90vh] w-[92vw] max-w-[92vw] flex-col sm:max-w-5xl">
                     <DialogHeader>
                         <DialogTitle>
                             提交详情 · {viewRecord && getPrimaryDisplay(viewRecord) ? `${getPrimaryDisplay(viewRecord)} (${viewRecord.item_id})` : viewRecord?.item_id}
