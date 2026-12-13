@@ -176,6 +176,30 @@ async function evalRequirement(
             return done(false, detail);
         }
 
+        case "materials_ready": {
+            if (customers.length === 0) return done(false, "尚无客户名单");
+            const matMap = std.materials_by_customer || {};
+            let total = 0;
+            let ready = 0;
+            const incomplete: string[] = [];
+            for (const c of customers) {
+                const items = matMap[c.id] || [];
+                if (items.length === 0) {
+                    incomplete.push(`${c.name || "未命名"}（未初始化）`);
+                    continue;
+                }
+                total += items.length;
+                const cReady = items.filter((it) => it.status === "ready").length;
+                ready += cReady;
+                if (cReady < items.length) {
+                    incomplete.push(`${c.name || "未命名"} ${cReady}/${items.length}`);
+                }
+            }
+            if (total > 0 && incomplete.length === 0) return done(true);
+            if (total === 0) return done(false, "尚未初始化材料清单");
+            return done(false, `已就绪 ${ready}/${total} 项（待完成：${incomplete.join("、")}）`);
+        }
+
         case "visa_status_ready": {
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
             const ready = accounts.filter((a) => isVisaStatusReady(a.visa_status));

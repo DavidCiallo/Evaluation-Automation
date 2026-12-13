@@ -32,6 +32,7 @@ import { ConfirmationCard } from "./ConfirmationCard"
 import { AccountPoolCard } from "./AccountPoolCard"
 import { AppointmentCard } from "./AppointmentCard"
 import { VisaStatusCard } from "./VisaStatusCard"
+import { MaterialsCard } from "./MaterialsCard"
 
 ensureClientPluginsRegistered()
 
@@ -526,6 +527,13 @@ export function OrderDetailPage() {
 
                 <AppointmentCard orderId={order.id} reload={load} />
                 <StageNote order={order} stage="appointment" auth={auth} reload={load} />
+
+                <MaterialsCard
+                    order={order}
+                    customers={order.applicants_detail || []}
+                    reload={load}
+                />
+                <StageNote order={order} stage="materials" auth={auth} reload={load} />
 
                 <div className="grid items-stretch gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">

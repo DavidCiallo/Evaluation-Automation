@@ -1,0 +1,382 @@
+import { useState } from "react";
+import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
+import { Button } from "../../components/ui/button";
+import { Input } from "../../components/ui/input";
+import { Badge } from "../../components/ui/badge";
+import {
+    Dialog,
+    DialogContent,
+    DialogHeader,
+    DialogTitle,
+} from "../../components/ui/dialog";
+import { api } from "../../lib/api";
+import { useAuth } from "../../lib/auth";
+import { toast } from "sonner";
+import {
+    CheckCircle2,
+    Clock,
+    CircleDashed,
+    FileText,
+    Upload,
+    Eye,
+    Plus,
+    Trash2,
+    Sparkles,
+    FolderCheck,
+} from "lucide-react";
+import {
+    STANDARD_PLUGIN_ID,
+    type OrderCustomerInfo,
+    type OrderMaterialItem,
+    type OrderMaterialStatus,
+    type StandardPluginData,
+} from "../../../shared/modules/order/plugins/standard.manifest";
+
+const DEFAULT_TEMPLATES: Record<string, string[]> = {
+    旅游: ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "行程单", "在职/在读证明", "银行流水", "旅行保险"],
+    商务: ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "商务邀请函", "在职及派遣证明", "银行流水", "旅行保险"],
+    探亲: ["护照首页", "签证申请表/预约单", "机票预订单", "邀请函及邀请人证件", "亲属关系证明", "在职/在读证明", "银行流水", "旅行保险"],
+    留学: ["护照首页", "签证申请表/预约单", "录取通知书/CAS/I-20", "资金证明", "学历/成绩单", "体检/肺结核证明"],
+    工作: ["护照首页", "签证申请表/预约单", "工作许可/担保证明", "劳动合同", "学历/无犯罪证明", "资金证明"],
+};
+
+function defaultItemsForCustomer(c: OrderCustomerInfo): OrderMaterialItem[] {
+    const vt = String(c.visa_type || "").trim();
+    const names = DEFAULT_TEMPLATES[vt] || DEFAULT_TEMPLATES["旅游"];
+    const now = Date.now();
+    return names.map((name, idx) => ({
+        id: `mat_${c.id}_${idx}_${now.toString(36)}`,
+        name,
+        status: "pending",
+        updated_at: now,
+    }));
+}
+
+const STATUS_META: Record<
+    OrderMaterialStatus,
+    { label: string; next: OrderMaterialStatus; cls: string; Icon: typeof CircleDashed }
+> = {
+    pending: {
+        label: "待收集",
+        next: "preparing",
+        cls: "bg-zinc-100 text-zinc-700 border-zinc-200 hover:bg-zinc-200",
+        Icon: CircleDashed,
+    },
+    preparing: {
+        label: "制作中",
+        next: "ready",
+        cls: "bg-amber-50 text-amber-700 border-amber-200 hover:bg-amber-100",
+        Icon: Clock,
+    },
+    ready: {
+        label: "已就绪",
+        next: "pending",
+        cls: "bg-emerald-50 text-emerald-700 border-emerald-200 hover:bg-emerald-100",
+        Icon: CheckCircle2,
+    },
+};
+
+export function MaterialsCard({
+    order,
+    customers,
+    reload,
+}: {
+    order: any;
+    customers: OrderCustomerInfo[];
+    reload: () => Promise<void> | void;
+}) {
+    const { auth } = useAuth();
+    const std = ((order?.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData) || {};
+    const matMap: Record<string, OrderMaterialItem[]> = std.materials_by_customer || {};
+
+    const [saving, setSaving] = useState(false);
+    const [newItemText, setNewItemText] = useState<Record<string, string>>({});
+    const [uploadingId, setUploadingId] = useState<string | null>(null);
+    const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
+
+    const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
+        setSaving(true);
+        try {
+            await api.post("/api/order/set-plugin-data", {
+                id: order.id,
+                plugin_id: STANDARD_PLUGIN_ID,
+                data: { ...std, materials_by_customer: nextMap },
+                auth,
+            });
+            await reload();
+        } catch (e: any) {
+            toast.error(`保存材料清单失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setSaving(false);
+        }
+    };
+
+    const initAll = async () => {
+        const next = { ...matMap };
+        for (const c of customers) {
+            if (!next[c.id] || next[c.id].length === 0) {
+                next[c.id] = defaultItemsForCustomer(c);
+            }
+        }
+        await saveMap(next);
+        toast.success("已按签证类型初始化材料清单");
+    };
+
+    const cycleStatus = async (cid: string, itemId: string) => {
+        const items = matMap[cid] || [];
+        const nextItems = items.map((it) =>
+            it.id === itemId
+                ? { ...it, status: STATUS_META[it.status].next, updated_at: Date.now() }
+                : it,
+        );
+        await saveMap({ ...matMap, [cid]: nextItems });
+    };
+
+    const addItem = async (cid: string) => {
+        const name = String(newItemText[cid] || "").trim();
+        if (!name) return;
+        const items = matMap[cid] || [];
+        const nextItems: OrderMaterialItem[] = [
+            ...items,
+            {
+                id: `mat_${cid}_${Date.now().toString(36)}`,
+                name,
+                status: "pending",
+                updated_at: Date.now(),
+            },
+        ];
+        setNewItemText((prev) => ({ ...prev, [cid]: "" }));
+        await saveMap({ ...matMap, [cid]: nextItems });
+    };
+
+    const removeItem = async (cid: string, itemId: string) => {
+        const items = matMap[cid] || [];
+        await saveMap({ ...matMap, [cid]: items.filter((it) => it.id !== itemId) });
+    };
+
+    const handleUpload = async (cid: string, itemId: string, file: File) => {
+        setUploadingId(itemId);
+        try {
+            const base64 = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () => {
+                    const res = String(reader.result || "");
+                    resolve(res.includes(",") ? res.split(",")[1] : res);
+                };
+                reader.onerror = () => reject(new Error("读取文件失败"));
+                reader.readAsDataURL(file);
+            });
+            const uploaded = await api.post<{ url: string; filename: string }>("/api/survey/upload", {
+                filename: file.name,
+                data: base64,
+            });
+            const items = matMap[cid] || [];
+            const nextItems = items.map((it) =>
+                it.id === itemId
+                    ? {
+                          ...it,
+                          file_url: uploaded.url,
+                          file_name: file.name,
+                          status: "ready" as OrderMaterialStatus,
+                          updated_at: Date.now(),
+                      }
+                    : it,
+            );
+            await saveMap({ ...matMap, [cid]: nextItems });
+            toast.success(`已上传 ${file.name}`);
+        } catch (e: any) {
+            toast.error(`上传失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setUploadingId(null);
+        }
+    };
+
+    let totalItems = 0;
+    let readyItems = 0;
+    for (const c of customers) {
+        const list = matMap[c.id] || [];
+        totalItems += list.length;
+        readyItems += list.filter((it) => it.status === "ready").length;
+    }
+    const anyUninitialized = customers.some((c) => !(matMap[c.id]?.length > 0));
+
+    return (
+        <Card>
+            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
+                <div className="flex items-center gap-2">
+                    <FolderCheck className="text-primary size-4" />
+                    <CardTitle className="text-base">材料准备</CardTitle>
+                    {totalItems > 0 && (
+                        <Badge variant="secondary" className="font-normal">
+                            已就绪 {readyItems}/{totalItems}
+                        </Badge>
+                    )}
+                </div>
+                {customers.length > 0 && anyUninitialized && (
+                    <Button size="sm" variant="outline" onClick={initAll} disabled={saving}>
+                        <Sparkles className="mr-1.5 size-3.5" />
+                        初始化默认清单
+                    </Button>
+                )}
+            </CardHeader>
+            <CardContent className="space-y-4">
+                {customers.length === 0 ? (
+                    <p className="text-muted-foreground text-sm">尚无客户名单，请先确认订单信息。</p>
+                ) : (
+                    customers.map((c) => {
+                        const items = matMap[c.id] || [];
+                        const cReady = items.filter((it) => it.status === "ready").length;
+                        return (
+                            <div key={c.id} className="rounded-lg border p-3">
+                                <div className="mb-2.5 flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                        <span className="text-sm font-semibold">{c.name || "未命名客户"}</span>
+                                        {c.visa_type && (
+                                            <Badge variant="outline" className="text-xs font-normal">
+                                                {c.visa_type}
+                                            </Badge>
+                                        )}
+                                        {c.destination && (
+                                            <span className="text-muted-foreground text-xs">{c.destination}</span>
+                                        )}
+                                    </div>
+                                    <span className="text-muted-foreground text-xs">
+                                        {items.length > 0 ? `${cReady}/${items.length} 就绪` : "未初始化"}
+                                    </span>
+                                </div>
+
+                                {items.length > 0 && (
+                                    <div className="divide-y rounded-md border">
+                                        {items.map((it) => {
+                                            const meta = STATUS_META[it.status] || STATUS_META.pending;
+                                            const Icon = meta.Icon;
+                                            return (
+                                                <div
+                                                    key={it.id}
+                                                    className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
+                                                >
+                                                    <div className="flex min-w-0 items-center gap-2">
+                                                        <FileText className="text-muted-foreground size-3.5 shrink-0" />
+                                                        <span className="truncate font-medium">{it.name}</span>
+                                                        {it.file_name && (
+                                                            <span className="text-muted-foreground max-w-[180px] truncate text-xs">
+                                                                ({it.file_name})
+                                                            </span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5">
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => cycleStatus(c.id, it.id)}
+                                                            disabled={saving}
+                                                            title="点击切换状态"
+                                                            className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${meta.cls}`}
+                                                        >
+                                                            <Icon className="size-3" />
+                                                            {meta.label}
+                                                        </button>
+
+                                                        {it.file_url && (
+                                                            <Button
+                                                                size="icon"
+                                                                variant="ghost"
+                                                                className="size-7"
+                                                                title="预览附件"
+                                                                onClick={() =>
+                                                                    setPreview({
+                                                                        url: it.file_url!,
+                                                                        name: it.file_name || it.name,
+                                                                    })
+                                                                }
+                                                            >
+                                                                <Eye className="size-3.5" />
+                                                            </Button>
+                                                        )}
+
+                                                        <label
+                                                            title="上传附件"
+                                                            className="hover:bg-accent inline-flex size-7 cursor-pointer items-center justify-center rounded-md"
+                                                        >
+                                                            <Upload className="size-3.5" />
+                                                            <input
+                                                                type="file"
+                                                                className="hidden"
+                                                                disabled={uploadingId === it.id}
+                                                                onChange={(e) => {
+                                                                    const f = e.target.files?.[0];
+                                                                    if (f) handleUpload(c.id, it.id, f);
+                                                                    e.currentTarget.value = "";
+                                                                }}
+                                                            />
+                                                        </label>
+
+                                                        <Button
+                                                            size="icon"
+                                                            variant="ghost"
+                                                            className="text-muted-foreground hover:text-destructive size-7"
+                                                            title="删除条目"
+                                                            onClick={() => removeItem(c.id, it.id)}
+                                                            disabled={saving}
+                                                        >
+                                                            <Trash2 className="size-3.5" />
+                                                        </Button>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })}
+                                    </div>
+                                )}
+
+                                <div className="mt-2 flex items-center gap-2">
+                                    <Input
+                                        className="h-8 text-xs"
+                                        placeholder="添加自定义材料项，如：父母同意书公证..."
+                                        value={newItemText[c.id] || ""}
+                                        onChange={(e) =>
+                                            setNewItemText((prev) => ({ ...prev, [c.id]: e.target.value }))
+                                        }
+                                        onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                                e.preventDefault();
+                                                addItem(c.id);
+                                            }
+                                        }}
+                                    />
+                                    <Button
+                                        size="sm"
+                                        variant="secondary"
+                                        className="h-8 shrink-0 px-2.5 text-xs"
+                                        onClick={() => addItem(c.id)}
+                                        disabled={saving}
+                                    >
+                                        <Plus className="mr-1 size-3.5" />
+                                        添加
+                                    </Button>
+                                </div>
+                            </div>
+                        );
+                    })
+                )}
+            </CardContent>
+
+            <Dialog open={!!preview} onOpenChange={(o) => !o && setPreview(null)}>
+                <DialogContent className="flex h-[85vh] max-h-[85vh] w-[90vw] max-w-[90vw] flex-col sm:max-w-4xl">
+                    <DialogHeader>
+                        <DialogTitle className="truncate">{preview?.name}</DialogTitle>
+                    </DialogHeader>
+                    <div className="min-h-0 flex-1 overflow-auto rounded-md border bg-zinc-50">
+                        {preview && /\.(png|jpe?g|gif|webp)$/i.test(preview.url) ? (
+                            <img
+                                src={preview.url}
+                                alt={preview.name}
+                                className="mx-auto max-h-full object-contain p-2"
+                            />
+                        ) : preview ? (
+                            <iframe src={preview.url} title={preview.name} className="h-full w-full" />
+                        ) : null}
+                    </div>
+                </DialogContent>
+            </Dialog>
+        </Card>
+    );
+}

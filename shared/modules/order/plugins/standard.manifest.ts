@@ -92,6 +92,18 @@ export interface FormAssignment {
 
 export const MOCK_FORMS: string[] = [];
 
+export type OrderMaterialStatus = "pending" | "preparing" | "ready";
+
+export interface OrderMaterialItem {
+    id: string;
+    name: string;
+    status: OrderMaterialStatus;
+    file_url?: string;
+    file_name?: string;
+    note?: string;
+    updated_at?: number;
+}
+
 export interface StandardPluginData {
     draft?: OrderInfoDraft | null;
     confirmed?: OrderInfoConfirmed | null;
@@ -99,6 +111,8 @@ export interface StandardPluginData {
     stageWaivers?: Partial<Record<OrderStageId, StageWaiver>>;
     /** 每个阶段的自由备注：给客服看，也作为 AI 生成的上下文 */
     stageNotes?: Partial<Record<OrderStageId, string>>;
+    /** 按客户 ID 存储的材料清单 */
+    materials_by_customer?: Record<string, OrderMaterialItem[]>;
 }
 
 export const standardManifest: OrderPluginManifest = {
