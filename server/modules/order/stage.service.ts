@@ -163,16 +163,20 @@ async function evalRequirement(
 
         case "appointments_booked": {
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
+            const centerAccounts = accounts.filter((a) =>
+                (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
+            );
+            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
 
-            const booked = accounts.filter((a) => String(a.actual_place || "").trim());
-            if (booked.length === accounts.length) return done(true);
+            const booked = target.filter((a) => String(a.actual_place || "").trim());
+            if (booked.length === target.length) return done(true);
 
-            const pending = accounts.filter((a) => !String(a.actual_place || "").trim());
+            const pending = target.filter((a) => !String(a.actual_place || "").trim());
             const asked = pending.filter((a) => String(a.expected_place || "").trim()).length;
             const detail =
                 asked > 0
-                    ? `已约到 ${booked.length}/${accounts.length} 个账号的位置（另有 ${asked} 个已填预期位置待约）`
-                    : `已约到 ${booked.length}/${accounts.length} 个账号的位置`;
+                    ? `已约到 ${booked.length}/${target.length} 个账号的位置（另有 ${asked} 个已填预期位置待约）`
+                    : `已约到 ${booked.length}/${target.length} 个账号的位置`;
             return done(false, detail);
         }
 
@@ -203,9 +207,13 @@ async function evalRequirement(
 
         case "visa_status_ready": {
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
-            const ready = accounts.filter((a) => isVisaStatusReady(a.visa_status));
-            if (ready.length === accounts.length) return done(true);
-            const pending = accounts.filter((a) => !isVisaStatusReady(a.visa_status));
+            const centerAccounts = accounts.filter((a) =>
+                (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
+            );
+            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
+            const ready = target.filter((a) => isVisaStatusReady(a.visa_status));
+            if (ready.length === target.length) return done(true);
+            const pending = target.filter((a) => !isVisaStatusReady(a.visa_status));
             const summary = pending
                 .map((a) => `${a.label || `账号 ${a.seq}`}：${visaProgressLabel(a.visa_status)}`)
                 .join("；");
@@ -215,9 +223,13 @@ async function evalRequirement(
         case "applications_finished": {
             if (customers.length === 0) return done(false, "尚无客户名单");
             if (accounts.length === 0) return done(false, "尚未建立办签账号");
-            const finished = accounts.filter((a) => a.visa_status === "completed");
-            if (finished.length === accounts.length) return done(true);
-            return done(false, `已取回 ${finished.length}/${accounts.length} 个账号`);
+            const centerAccounts = accounts.filter((a) =>
+                (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
+            );
+            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
+            const finished = target.filter((a) => a.visa_status === "completed");
+            if (finished.length === target.length) return done(true);
+            return done(false, `已取回 ${finished.length}/${target.length} 个账号`);
         }
 
         default:

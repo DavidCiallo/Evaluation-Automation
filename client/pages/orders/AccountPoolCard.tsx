@@ -322,9 +322,7 @@ export function AccountPoolCard({
                                                     run(() =>
                                                         accountPoolApi.upsert({
                                                             id: a.id,
-                                                            platforms: on
-                                                                ? a.platforms.filter((x) => x !== p.value)
-                                                                : [...a.platforms, p.value],
+                                                            platforms: [p.value],
                                                             auth,
                                                         }),
                                                     )

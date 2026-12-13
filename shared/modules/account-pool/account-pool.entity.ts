@@ -142,6 +142,8 @@ export interface PoolAccountEntity {
     password: string;
     customer_ids: string[];
     platforms: PoolPlatform[];
+    departure?: string;
+    destination?: string;
     fv_numbers: Record<string, string>;
     tls_links: string[];
     expected_place: string;
