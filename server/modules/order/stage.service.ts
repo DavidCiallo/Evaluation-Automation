@@ -178,6 +178,7 @@ async function evalRequirement(
 
         case "materials_ready": {
             if (customers.length === 0) return done(false, "尚无客户名单");
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
             const matMap = std.materials_by_customer || {};
             let total = 0;
             let ready = 0;
