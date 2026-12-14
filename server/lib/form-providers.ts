@@ -94,10 +94,22 @@ const surveyProvider: FormProviderDef = {
         return { completed, completed_time: completed ? completedTime || Date.now() : null, external_id, matched_name: null };
     },
 
-    async fetchData({ external_id, code }) {
-        if (!external_id) return [];
-        const data = await typeformClient.getStructuredData(external_id, code || "");
-        return data.map((d) => ({ field_id: "", field_name: d.field_name, field_value: d.field_value, field_type: d.field_type }));
+    async fetchData({ form_key, external_id, code, customer_name }) {
+        if (external_id) {
+            const data = await typeformClient.getStructuredData(external_id, code || "");
+            if (data.length > 0) {
+                return data.map((d) => ({ field_id: "", field_name: d.field_name, field_value: d.field_value, field_type: d.field_type }));
+            }
+        }
+        if (form_key && customer_name) {
+            const { matches } = await this.listMatches({ form_key, customer_name });
+            const hit = matches[0];
+            if (hit?.key) {
+                const data = await typeformClient.getStructuredData(hit.key, "");
+                return data.map((d) => ({ field_id: "", field_name: d.field_name, field_value: d.field_value, field_type: d.field_type }));
+            }
+        }
+        return [];
     },
 };
 
