@@ -568,6 +568,13 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             return { forms };
         },
 
+        "save-materials": async (_order: OrderEntity, payload: any, ctx: PluginContext) => {
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                materials_by_customer: payload?.materials_by_customer || {},
+            });
+            return { ok: true };
+        },
+
         "classify-materials": async (_order: OrderEntity, payload: any) => {
             const files = Array.isArray(payload?.files) ? payload.files : [];
             const RULES: Array<[RegExp, string]> = [
@@ -666,6 +673,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "check-form-completion": { at: "form_collection" },
         "get-form-data": { at: "form_collection" },
         "classify-materials": { at: "materials" },
+        "save-materials": { at: "materials" },
         "override-form-fields": { at: "form_collection" },
         "remove-form": { at: "form_collection" },
         "search-mike-submissions": { at: "form_collection" },

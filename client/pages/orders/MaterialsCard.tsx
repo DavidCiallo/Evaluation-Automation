@@ -98,10 +98,11 @@ export function MaterialsCard({
     const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
         setSaving(true);
         try {
-            await orderApi.setPluginData({
+            await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
-                data: { ...std, materials_by_customer: nextMap },
+                action: "save-materials",
+                payload: { materials_by_customer: nextMap },
                 auth,
             });
             await reload();
