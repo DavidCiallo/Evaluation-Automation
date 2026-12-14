@@ -672,8 +672,6 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "update-form-status": { at: "form_collection" },
         "check-form-completion": { at: "form_collection" },
         "get-form-data": { at: "form_collection" },
-        "classify-materials": { at: "materials" },
-        "save-materials": { at: "materials" },
         "override-form-fields": { at: "form_collection" },
         "remove-form": { at: "form_collection" },
         "search-mike-submissions": { at: "form_collection" },
