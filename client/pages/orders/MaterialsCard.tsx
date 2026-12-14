@@ -92,7 +92,12 @@ export function MaterialsCard({
     const [saving, setSaving] = useState(false);
     const [newItemText, setNewItemText] = useState<Record<string, string>>({});
     const [uploadingId, setUploadingId] = useState<string | null>(null);
-    const [bulkCustomerId, setBulkCustomerId] = useState<string | null>(null);
+    const [bulkProgress, setBulkProgress] = useState<{
+        cid: string;
+        done: number;
+        total: number;
+        phase: "uploading" | "classifying";
+    } | null>(null);
     const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
 
     const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
@@ -202,33 +207,43 @@ export function MaterialsCard({
     const handleBulkDrop = async (cid: string, fileList: FileList | File[]) => {
         const files = Array.from(fileList || []);
         if (files.length === 0) return;
-        setBulkCustomerId(cid);
+        setBulkProgress({ cid, done: 0, total: files.length, phase: "uploading" });
         try {
             const uploaded: Array<{ filename: string; url: string }> = [];
-            for (const file of files) {
-                const base64 = await new Promise<string>((resolve, reject) => {
-                    const reader = new FileReader();
-                    reader.onload = () => {
-                        const res = String(reader.result || "");
-                        resolve(res.includes(",") ? res.split(",")[1] : res);
-                    };
-                    reader.onerror = () => reject(new Error("读取文件失败"));
-                    reader.readAsDataURL(file);
-                });
-                const resp = await fetch("/api/survey/upload", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ filename: file.name, data: base64 }),
-                });
-                const json = await resp.json();
-                if (json?.success && json?.data?.url) {
-                    uploaded.push({ filename: file.name, url: json.data.url });
-                }
+            let doneCount = 0;
+            const BATCH = 4;
+            for (let i = 0; i < files.length; i += BATCH) {
+                const slice = files.slice(i, i + BATCH);
+                await Promise.all(
+                    slice.map(async (file) => {
+                        const base64 = await new Promise<string>((resolve, reject) => {
+                            const reader = new FileReader();
+                            reader.onload = () => {
+                                const res = String(reader.result || "");
+                                resolve(res.includes(",") ? res.split(",")[1] : res);
+                            };
+                            reader.onerror = () => reject(new Error("读取文件失败"));
+                            reader.readAsDataURL(file);
+                        });
+                        const resp = await fetch("/api/survey/upload", {
+                            method: "POST",
+                            headers: { "Content-Type": "application/json" },
+                            body: JSON.stringify({ filename: file.name, data: base64 }),
+                        });
+                        const json = await resp.json();
+                        if (json?.success && json?.data?.url) {
+                            uploaded.push({ filename: file.name, url: json.data.url });
+                        }
+                        doneCount += 1;
+                        setBulkProgress({ cid, done: doneCount, total: files.length, phase: "uploading" });
+                    }),
+                );
             }
             if (uploaded.length === 0) {
                 toast.error("没有文件上传成功");
                 return;
             }
+            setBulkProgress({ cid, done: files.length, total: files.length, phase: "classifying" });
             const clsRes: any = await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
@@ -270,7 +285,7 @@ export function MaterialsCard({
         } catch (e: any) {
             toast.error(`批量识别失败: ${e?.message || "未知错误"}`);
         } finally {
-            setBulkCustomerId(null);
+            setBulkProgress(null);
         }
     };
 
@@ -445,19 +460,38 @@ export function MaterialsCard({
                                             handleBulkDrop(c.id, e.dataTransfer.files);
                                         }
                                     }}
-                                    className="text-muted-foreground hover:border-primary/50 hover:bg-primary/5 mt-2.5 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed px-3 py-3 text-xs transition-colors"
+                                    className="text-muted-foreground hover:border-primary/50 hover:bg-primary/5 mt-3 flex min-h-[112px] cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-xs transition-colors"
                                 >
-                                    <Upload className="size-3.5" />
-                                    <span>
-                                        {bulkCustomerId === c.id
-                                            ? "正在上传并识别材料类型..."
-                                            : "拖拽多个文件到这里（或点击多选），AI 自动识别材料类型并归档"}
-                                    </span>
+                                    <Upload className="text-primary/70 size-5" />
+                                    {bulkProgress?.cid === c.id ? (
+                                        <div className="flex w-full max-w-xs flex-col items-center gap-1.5">
+                                            <span className="text-foreground font-medium">
+                                                {bulkProgress.phase === "uploading"
+                                                    ? `正在上传文件 (${bulkProgress.done}/${bulkProgress.total})...`
+                                                    : `正在识别材料类型 (${bulkProgress.total} 份)...`}
+                                            </span>
+                                            <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
+                                                <div
+                                                    className="bg-primary h-full transition-all duration-200"
+                                                    style={{
+                                                        width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%`,
+                                                    }}
+                                                />
+                                            </div>
+                                        </div>
+                                    ) : (
+                                        <>
+                                            <span className="text-foreground font-medium">
+                                                拖拽多个文件到这里，或点击批量选择
+                                            </span>
+                                            <span>支持一次丢入大量材料文件，自动识别类型并归档</span>
+                                        </>
+                                    )}
                                     <input
                                         type="file"
                                         multiple
                                         className="hidden"
-                                        disabled={bulkCustomerId === c.id}
+                                        disabled={bulkProgress?.cid === c.id}
                                         onChange={(e) => {
                                             if (e.target.files?.length) {
                                                 handleBulkDrop(c.id, e.target.files);
