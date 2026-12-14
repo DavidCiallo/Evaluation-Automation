@@ -548,7 +548,10 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const customers = std.draft?.customers || std.confirmed?.customers || [];
             const customerName = customers.find((c) => c.id === form.customer_id)?.name || "";
             const providerDef = getFormProvider(form.provider);
-            const data: FormDataItem[] = await providerDef.fetchData({ form_key: form.form_name, external_id: form.item_id || null, code: form.code || null, customer_name: customerName });
+            let data: FormDataItem[] = await providerDef.fetchData({ form_key: form.form_name, external_id: form.item_id || null, code: form.code || null, customer_name: customerName });
+            if (data.length === 0 && form.provider === "mike") {
+                data = await getFormProvider("survey").fetchData({ form_key: form.form_name, external_id: form.item_id || null, code: form.code || null, customer_name: customerName });
+            }
             return { data };
         },
 
