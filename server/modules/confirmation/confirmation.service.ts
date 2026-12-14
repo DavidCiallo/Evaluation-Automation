@@ -256,12 +256,28 @@ async function contentForCustomer(
     for (const a of assignments) {
         if (a.customer_id !== customer.id || a.status !== "completed") continue;
         const hit = submissions.find((s) => s.key === a.item_id) || (await ensureSubmission(a.item_id));
-        if (!hit) {
+        let fields = hit?.fields || null;
+        if (!fields || fields.length === 0) {
+            const { getFormProvider } = await import("../../lib/form-providers");
+            const surveyRows = await getFormProvider("survey").fetchData({
+                form_key: a.form_name,
+                external_id: a.item_id || null,
+                code: a.code || null,
+                customer_name: name,
+            });
+            if (surveyRows.length > 0) {
+                fields = surveyRows.map((r) => ({
+                    field_name: r.field_name,
+                    field_value: String(r.field_value ?? ""),
+                }));
+            }
+        }
+        if (!fields || fields.length === 0) {
             throw `订单里绑定的表单提交（${a.item_id || "无 item_id"}）在本地和麦克都没有，无法生成确认单正文`;
         }
         // 人工补全过的字段覆盖表单原文，避免确认单正文和已核对的内容对不上
         const manual = a.extraction?.overridden ? a.extraction.fields : null;
-        return await buildContent(hit.fields, {
+        return await buildContent(fields, {
             overrides: manual,
             fieldOverrides: a.extraction?.field_overrides || null,
             notes,
