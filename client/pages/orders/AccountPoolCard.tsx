@@ -68,7 +68,7 @@ export function AccountPoolCard({
     const [busy, setBusy] = useState(false)
     const [revealed, setRevealed] = useState<Record<string, string>>({})
     const [newLink, setNewLink] = useState<Record<string, string>>({})
-    const [platformTab, setPlatformTab] = useState<"all" | PoolPlatform>("all")
+    const [platformTab, setPlatformTab] = useState<PoolPlatform>("fv")
 
     const customerName = (id: string) => customers.find((c) => c.id === id)?.name || id
     const needsFv = (a: PoolAccountDTO) => a.platforms.some((p) => PLATFORM_OUTPUT[p] === "fv_number")
@@ -193,18 +193,14 @@ export function AccountPoolCard({
                 )}
 
                 {accounts.length > 0 && (() => {
-                    const orderDep = customers.find((c) => c.departure)?.departure || ""
                     const orderDst = customers.find((c) => c.destination)?.destination || ""
-                    const routeStr =
-                        orderDep || orderDst
-                            ? `${placeFlag(orderDep) || "🏳️"} → ${placeFlag(orderDst) || "🏳️"}`
-                            : ""
+                    const dstLabel = orderDst ? `${placeFlag(orderDst)} ${orderDst}` : ""
                     const PLATFORM_SUB: Record<string, string> = {
-                        fv: "France-Visas",
-                        tls: routeStr || "TLScontact",
-                        vfs: routeStr || "VFS Global",
-                        bls: routeStr || "BLS International",
-                        es: "西班牙",
+                        fv: "🇫🇷 France-Visas",
+                        tls: dstLabel || "TLScontact",
+                        vfs: dstLabel || "VFS Global",
+                        bls: dstLabel || "BLS International",
+                        es: "🇪🇸 西班牙",
                         other: "其他平台",
                     }
                     const tabList = POOL_PLATFORMS.filter(
@@ -213,24 +209,7 @@ export function AccountPoolCard({
                             accounts.some((a) => a.platforms.includes(p.value)),
                     )
                     return (
-                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-5">
-                            <button
-                                type="button"
-                                onClick={() => setPlatformTab("all")}
-                                className={`flex flex-col justify-between rounded-lg border-2 px-3.5 py-2.5 text-left transition-all ${
-                                    platformTab === "all"
-                                        ? "border-primary bg-primary/5 shadow-xs"
-                                        : "border-border bg-card hover:border-muted-foreground/40"
-                                }`}
-                            >
-                                <div className="flex items-center justify-between gap-2">
-                                    <span className="text-sm font-semibold">全部账号</span>
-                                    <span className="bg-muted text-muted-foreground rounded-full px-2 py-0.5 text-xs font-medium">
-                                        {accounts.length}
-                                    </span>
-                                </div>
-                                <span className="text-muted-foreground mt-1 text-xs">所有平台</span>
-                            </button>
+                        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                             {tabList.map((p) => {
                                 const cnt = accounts.filter((a) => a.platforms.includes(p.value)).length
                                 const active = platformTab === p.value
@@ -268,7 +247,7 @@ export function AccountPoolCard({
                 })()}
 
                 {accounts
-                    .filter((a) => platformTab === "all" || a.platforms.includes(platformTab))
+                    .filter((a) => a.platforms.includes(platformTab))
                     .map((a) => {
                         const showRoute = a.platforms.some((p) => p === "tls" || p === "vfs" || p === "bls")
                         const refCustomer =
