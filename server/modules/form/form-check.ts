@@ -23,12 +23,17 @@ function cacheKey(form: FormAssignment): string | null {
 }
 
 async function fetchFormData(form: FormAssignment, customerName: string): Promise<FormDataItem[]> {
-    let data = await getFormProvider(form.provider).fetchData({
-        form_key: form.form_name,
-        external_id: form.item_id || null,
-        code: form.code || null,
-        customer_name: customerName,
-    });
+    let data: FormDataItem[] = [];
+    try {
+        data = await getFormProvider(form.provider).fetchData({
+            form_key: form.form_name,
+            external_id: form.item_id || null,
+            code: form.code || null,
+            customer_name: customerName,
+        });
+    } catch {
+        data = [];
+    }
     if (data.length === 0 && form.provider === "mike") {
         data = await getFormProvider("survey").fetchData({
             form_key: form.form_name,
