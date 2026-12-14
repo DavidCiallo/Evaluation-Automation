@@ -496,23 +496,24 @@ export async function recordSubmit(input: {
     }
 }
 
-/** 客户在填表页点击「提交」时，立即同步关联订单的表单状态并触发自动化流程 */
+/** 客户在填表页提交或麦客增量同步后，自动刷新关联订单的表单进度，并在表单有效时自动签发 3 天有效期的确认单 */
 async function syncLinkedOrdersOnComplete(itemId: string): Promise<void> {
     const orders = await orderRepo.find({}, { limit: 1000 });
     const now = Date.now();
     const { refreshFormExtractions } = await import("../form/form-check");
     const { tryAutomationEvent } = await import("../job/event-bus");
+    const { issueForOrder } = await import("../confirmation/confirmation.service");
 
     for (const order of orders) {
         if (order.cancelled_at || order.delete_time) continue;
         const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
         const forms = std.forms || [];
-        const hit = forms.some((f) => f.provider === "survey" && f.item_id === itemId);
+        const hit = forms.some((f) => f.item_id === itemId);
         if (!hit) continue;
 
         const nextForms = forms.map((f) =>
-            f.provider === "survey" && f.item_id === itemId
-                ? { ...f, status: "completed" as const, completed_time: now }
+            f.item_id === itemId
+                ? { ...f, status: "completed" as const, completed_time: now, extraction: undefined }
                 : f,
         );
         const customers = effectiveCustomers(order);
@@ -525,6 +526,25 @@ async function syncLinkedOrdersOnComplete(itemId: string): Promise<void> {
             },
         );
         void tryAutomationEvent(order.id, "form_submitted");
+
+        // 表单校验全部通过的客户，自动签发有效期 3 天的确认单（已有有效确认单会自动跳过）
+        const readyCustomerIds = checked
+            .filter(
+                (f) =>
+                    f.item_id === itemId &&
+                    f.status === "completed" &&
+                    f.extraction &&
+                    !f.extraction.error &&
+                    (f.extraction.missing || []).length === 0,
+            )
+            .map((f) => f.customer_id);
+        if (readyCustomerIds.length > 0) {
+            try {
+                await issueForOrder(order.id, readyCustomerIds);
+            } catch (e) {
+                console.warn(`[survey] auto-issue confirmation skipped for order ${order.id}:`, e);
+            }
+        }
     }
 }
 
@@ -1044,6 +1064,21 @@ export async function syncMikeBatch(input: MikeSyncBatchInput): Promise<MikeSync
                 delete_time: null,
             });
         }
+    }
+
+    // 麦客增量同步后，异步刷新关联订单的表单进度并按需自动签发 3 天确认单
+    const syncedItemIds = (input.submissions || [])
+        .map((s) => String(s.submit_id || "").trim())
+        .filter(Boolean)
+        .map((sid) => `mk_${sid}`);
+    if (syncedItemIds.length > 0 && syncedItemIds.length <= 20) {
+        void Promise.all(
+            syncedItemIds.map((iid) =>
+                syncLinkedOrdersOnComplete(iid).catch((e) =>
+                    console.warn(`[mike-sync] syncLinkedOrdersOnComplete(${iid}) failed:`, e),
+                ),
+            ),
+        );
     }
 
     return {
