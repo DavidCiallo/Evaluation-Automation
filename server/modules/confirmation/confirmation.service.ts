@@ -267,8 +267,8 @@ async function contentForCustomer(
             });
             if (surveyRows.length > 0) {
                 fields = surveyRows.map((r) => ({
-                    field_name: r.field_name,
-                    field_value: String(r.field_value ?? ""),
+                    name: r.field_name,
+                    value: String(r.field_value ?? ""),
                 }));
             }
         }
