@@ -651,15 +651,14 @@ function FormCollectionSection({
     useEffect(() => {
         if (forms.length === 0) return
         if (selectedId && forms.some((f) => f.id === selectedId)) return
-        const first = forms.find((f) => f.provider === "mike") || forms[0]
+        const first = forms[0]
         if (first) {
             onSelectForm?.(first)
-            setProvider(first.provider === "mike" ? "mike" : "survey")
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [forms.length, selectedId])
 
-    const visibleForms = providerForms.filter((f) => f.provider === provider)
+    const visibleForms = providerForms.filter((f) => f.provider === "survey")
 
     const assignForm = async () => {
         if (!selForm || !selCustomer) {
@@ -718,21 +717,11 @@ function FormCollectionSection({
 
     return (
         <div className="space-y-3">
-            <div className="flex items-center gap-2">
-                {!bare && <span className="text-sm font-medium">表单收集</span>}
-                <div className="flex overflow-hidden rounded-md border">
-                    {PROVIDER_TABS.map((t) => (
-                        <button
-                            key={t.id}
-                            type="button"
-                            className={`px-2 py-0.5 text-[14px] transition ${provider === t.id ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}
-                            onClick={() => { setProvider(t.id); setSelForm("") }}
-                        >
-                            {t.label}
-                        </button>
-                    ))}
+            {!bare && (
+                <div className="flex items-center gap-2">
+                    <span className="text-sm font-medium">表单收集</span>
                 </div>
-            </div>
+            )}
 
             <div className="space-y-2 rounded-md border p-2">
                 <div className="grid grid-cols-2 gap-2">
@@ -743,7 +732,7 @@ function FormCollectionSection({
                         disabled={loadingForms}
                     >
                         <option value="">
-                            {loadingForms ? "加载中…" : providerErr ? `${PROVIDER_TABS.find((t) => t.id === provider)?.label}不可用` : "选择表单"}
+                            {loadingForms ? "加载中…" : "选择表单"}
                         </option>
                         {visibleForms.map((f) => (
                             <option key={`${f.provider}:${f.key}`} value={f.key}>
@@ -769,13 +758,10 @@ function FormCollectionSection({
                     disabled={busy || !selForm || !selCustomer || !!assignBlocked}
                     title={assignBlocked || undefined}
                 >
-                    <LinkIcon className="mr-1 size-3" /> {PROVIDER_TABS.find((t) => t.id === provider)?.action}
+                    <LinkIcon className="mr-1 size-3" /> 匹配或生成链接
                 </Button>
                 {assignBlocked && (
                     <p className="text-muted-foreground text-[10px]">{assignBlocked}</p>
-                )}
-                {providerErr && (
-                    <p className="text-destructive text-[10px]">{providerErr.message}</p>
                 )}
             </div>
 
