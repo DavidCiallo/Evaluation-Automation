@@ -92,6 +92,7 @@ export function MaterialsCard({
     const [saving, setSaving] = useState(false);
     const [newItemText, setNewItemText] = useState<Record<string, string>>({});
     const [uploadingId, setUploadingId] = useState<string | null>(null);
+    const [bulkCustomerId, setBulkCustomerId] = useState<string | null>(null);
     const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
 
     const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
@@ -194,6 +195,81 @@ export function MaterialsCard({
             toast.error(`上传失败: ${e?.message || "未知错误"}`);
         } finally {
             setUploadingId(null);
+        }
+    };
+
+    const handleBulkDrop = async (cid: string, fileList: FileList | File[]) => {
+        const files = Array.from(fileList || []);
+        if (files.length === 0) return;
+        setBulkCustomerId(cid);
+        try {
+            const uploaded: Array<{ filename: string; url: string }> = [];
+            for (const file of files) {
+                const base64 = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const res = String(reader.result || "");
+                        resolve(res.includes(",") ? res.split(",")[1] : res);
+                    };
+                    reader.onerror = () => reject(new Error("读取文件失败"));
+                    reader.readAsDataURL(file);
+                });
+                const resp = await fetch("/api/survey/upload", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ filename: file.name, data: base64 }),
+                });
+                const json = await resp.json();
+                if (json?.success && json?.data?.url) {
+                    uploaded.push({ filename: file.name, url: json.data.url });
+                }
+            }
+            if (uploaded.length === 0) {
+                toast.error("没有文件上传成功");
+                return;
+            }
+            const clsRes: any = await orderApi.pluginAction({
+                id: order.id,
+                plugin_id: STANDARD_PLUGIN_ID,
+                action: "classify-materials",
+                payload: { files: uploaded },
+                auth,
+            });
+            const classified: Array<{ filename: string; url: string; category: string }> =
+                clsRes?.data?.result?.items || uploaded.map((u) => ({ ...u, category: "其他材料" }));
+
+            const existing = [...(matMap[cid] || [])];
+            for (const item of classified) {
+                const hitIdx = existing.findIndex(
+                    (it) =>
+                        (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
+                        !it.file_url,
+                );
+                if (hitIdx >= 0) {
+                    existing[hitIdx] = {
+                        ...existing[hitIdx],
+                        file_url: item.url,
+                        file_name: item.filename,
+                        status: "ready",
+                        updated_at: Date.now(),
+                    };
+                } else {
+                    existing.push({
+                        id: `mat_${cid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                        name: item.category,
+                        status: "ready",
+                        file_url: item.url,
+                        file_name: item.filename,
+                        updated_at: Date.now(),
+                    });
+                }
+            }
+            await saveMap({ ...matMap, [cid]: existing });
+            toast.success(`已智能识别并归档 ${classified.length} 份材料`);
+        } catch (e: any) {
+            toast.error(`批量识别失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setBulkCustomerId(null);
         }
     };
 
@@ -359,6 +435,36 @@ export function MaterialsCard({
                                         添加
                                     </Button>
                                 </div>
+
+                                <label
+                                    onDragOver={(e) => e.preventDefault()}
+                                    onDrop={(e) => {
+                                        e.preventDefault();
+                                        if (e.dataTransfer.files?.length) {
+                                            handleBulkDrop(c.id, e.dataTransfer.files);
+                                        }
+                                    }}
+                                    className="text-muted-foreground hover:border-primary/50 hover:bg-primary/5 mt-2.5 flex cursor-pointer items-center justify-center gap-2 rounded-md border border-dashed px-3 py-3 text-xs transition-colors"
+                                >
+                                    <Upload className="size-3.5" />
+                                    <span>
+                                        {bulkCustomerId === c.id
+                                            ? "正在上传并识别材料类型..."
+                                            : "拖拽多个文件到这里（或点击多选），AI 自动识别材料类型并归档"}
+                                    </span>
+                                    <input
+                                        type="file"
+                                        multiple
+                                        className="hidden"
+                                        disabled={bulkCustomerId === c.id}
+                                        onChange={(e) => {
+                                            if (e.target.files?.length) {
+                                                handleBulkDrop(c.id, e.target.files);
+                                            }
+                                            e.currentTarget.value = "";
+                                        }}
+                                    />
+                                </label>
                             </div>
                         );
                     })

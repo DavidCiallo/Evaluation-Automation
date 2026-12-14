@@ -568,6 +568,38 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             return { forms };
         },
 
+        "classify-materials": async (_order: OrderEntity, payload: any) => {
+            const files = Array.isArray(payload?.files) ? payload.files : [];
+            const RULES: Array<[RegExp, string]> = [
+                [/护照|passport/i, "护照首页"],
+                [/申请表|预约单|application|appointment|tls|vfs|fv/i, "签证申请表/预约单"],
+                [/机票|航班|flight|ticket|eticket|itinerary.*flight/i, "机票预订单"],
+                [/酒店|住宿|hotel|booking|accommodation/i, "酒店预订单"],
+                [/行程|itinerary|schedule|plan/i, "行程单"],
+                [/在职|在读|工作证明|营业执照|employment|student|school|offer|cas|i-20/i, "在职/在读证明"],
+                [/流水|银行|存款|资产|bank|statement|balance/i, "银行流水"],
+                [/保险|insurance/i, "旅行保险"],
+                [/邀请|invitation/i, "邀请函"],
+                [/户口|身份证|结婚|出生|亲属|idcard|hukou/i, "身份/亲属证明"],
+            ];
+            const items = files.map((f: any) => {
+                const name = String(f?.filename || f?.name || "").trim();
+                let category = "其他材料";
+                for (const [re, cat] of RULES) {
+                    if (re.test(name)) {
+                        category = cat;
+                        break;
+                    }
+                }
+                return {
+                    filename: name,
+                    url: String(f?.url || ""),
+                    category,
+                };
+            });
+            return { items };
+        },
+
         /** 阶段备注：客服写给客服自己看的，同时作为 AI 生成的上下文 */
         "save-stage-note": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
             if (!payload?.stage) throw "stage is required";
@@ -633,6 +665,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "update-form-status": { at: "form_collection" },
         "check-form-completion": { at: "form_collection" },
         "get-form-data": { at: "form_collection" },
+        "classify-materials": { at: "materials" },
         "override-form-fields": { at: "form_collection" },
         "remove-form": { at: "form_collection" },
         "search-mike-submissions": { at: "form_collection" },
