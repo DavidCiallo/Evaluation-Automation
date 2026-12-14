@@ -128,8 +128,13 @@ async function typeformForms() {
     return { list };
 }
 
+async function publicStatus(request: any) {
+    const orderId = String(request?.order_id || "").trim();
+    if (!orderId) throw "order_id is required";
+    return svc.getPublicOrderStatus(orderId);
+}
+
 export const orderMount = {
     routes: orderRoutes,
-        handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms },
-
+    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus },
 };

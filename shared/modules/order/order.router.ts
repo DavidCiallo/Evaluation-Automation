@@ -100,4 +100,20 @@ export const orderRoutes = {
         request: {} as { auth?: string },
         response: {} as { success: boolean; data?: { list: Array<{ form_name: string; records_num: number; last_submit: number }> } },
     },
+    publicStatus: {
+        path: "/public-status",
+        request: {} as { order_id: string },
+        response: {} as {
+            success: boolean;
+            data?: {
+                order_id: string;
+                order_name: string;
+                status: string;
+                stages: Array<{ id: string; label: string; state: string }>;
+                visa_status: Array<{ label: string; status: string; progress: string }>;
+                form_links: Array<{ form_name: string; url: string; status: string }>;
+                confirmation_links: Array<{ customer_name: string; url: string; signed: boolean }>;
+            };
+        },
+    },
 } as const;

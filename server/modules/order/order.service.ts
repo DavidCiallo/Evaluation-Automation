@@ -720,3 +720,45 @@ async function computeStages(order: OrderEntity) {
     const { evaluateOrderStages } = await import("./stage.service");
     return evaluateOrderStages(order);
 }
+
+export async function getPublicOrderStatus(orderId: string) {
+    const order = await findById(orderId);
+    if (!order) throw "order not found";
+
+    const { evaluateOrderStages } = await import("./stage.service");
+    const { visaProgressLabel } = await import("../../../shared/modules/account-pool/account-pool.entity");
+    const stageEval = await evaluateOrderStages(order);
+
+    const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+    const formLinks = (std.forms || [])
+        .filter((f) => f.form_url)
+        .map((f) => ({
+            form_name: f.form_name,
+            url: f.form_url || "",
+            status: f.status,
+        }));
+
+    const confirmations = await confirmationRepo.find({ order_id: order.id });
+    const confirmationLinks = confirmations.map((c) => ({
+        customer_name: c.customer_name || "",
+        url: `/confirm/${c.id}`,
+        signed: !!c.customer_signed_at,
+    }));
+
+    const accounts = await accountPoolRepo.find({ order_id: order.id });
+    const visaStatus = accounts.map((a) => ({
+        label: a.label || `账号 ${a.seq}`,
+        status: a.visa_status || "submitted",
+        progress: visaProgressLabel(a.visa_status),
+    }));
+
+    return {
+        order_id: order.id,
+        order_name: order.order_name || "",
+        status: order.status,
+        stages: stageEval.stages.map((s) => ({ id: s.id, label: s.label, state: s.state })),
+        visa_status: visaStatus,
+        form_links: formLinks,
+        confirmation_links: confirmationLinks,
+    };
+}
