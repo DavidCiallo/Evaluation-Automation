@@ -160,6 +160,165 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             };
         },
     },
+    auto_issue_confirmation: {
+        available: () => true,
+        run: async (order) => {
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            if (std.stageWaivers?.info_confirmation) {
+                return { message: "信息确认已豁免，跳过", stage: null, waivers: getStageWaivers(order) };
+            }
+            const readyCids = (std.forms || [])
+                .filter((f) => f.status === "completed" && f.extraction && !f.extraction.error && (f.extraction.missing || []).length === 0)
+                .map((f) => f.customer_id);
+            if (readyCids.length === 0) return { message: "暂无已通过校验的表单", stage: null, waivers: getStageWaivers(order) };
+            const { issueForOrder } = await import("../confirmation/confirmation.service");
+            const res = await issueForOrder(order.id, readyCids);
+            const evaluation = await evaluateOrderStages(order);
+            return {
+                message: res.created > 0 ? `自动签发 ${res.created} 份 3 天确认单` : "确认单均已存在",
+                stage: evaluation.current,
+                waivers: getStageWaivers(order),
+            };
+        },
+    },
+    waive_visago_confirmation: {
+        available: () => true,
+        run: async (order) => {
+            const isVisaGo = order.source === "visago" || JSON.stringify(order.remarks || []).includes("VisaGo (");
+            if (!isVisaGo) return { message: "非 VisaGo 来源，跳过", stage: null, waivers: getStageWaivers(order) };
+            const waivers = { ...getStageWaivers(order) };
+            if (waivers.info_confirmation) return { message: "已豁免确认单", stage: null, waivers };
+            waivers.info_confirmation = { by: "自动化任务", time: Date.now(), reason: "VisaGo 来源" };
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            await orderRepo.update(
+                { id: order.id },
+                { data: { ...(order.data || {}), [STANDARD_PLUGIN_ID]: { ...std, stageWaivers: waivers } } },
+            );
+            return { message: "已自动豁免信息确认（VisaGo 来源）", stage: null, waivers };
+        },
+    },
+    init_materials: {
+        available: () => true,
+        run: async (order) => {
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = effectiveCustomers(order);
+            const matMap = { ...(std.materials_by_customer || {}) };
+            const defaults = ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "行程单", "在职/在读证明", "银行流水", "旅行保险"];
+            let initialized = 0;
+            const now = Date.now();
+            for (const c of customers) {
+                if (matMap[c.id]?.length > 0) continue;
+                matMap[c.id] = defaults.map((name, idx) => ({
+                    id: `mat_${c.id}_${idx}_${now.toString(36)}`,
+                    name,
+                    status: "pending" as const,
+                    updated_at: now,
+                }));
+                initialized++;
+            }
+            if (initialized > 0) {
+                await orderRepo.update(
+                    { id: order.id },
+                    { data: { ...(order.data || {}), [STANDARD_PLUGIN_ID]: { ...std, materials_by_customer: matMap } } },
+                );
+            }
+            return { message: initialized > 0 ? `已为 ${initialized} 位客户初始化材料清单` : "材料清单均已初始化", stage: null, waivers: getStageWaivers(order) };
+        },
+    },
+    pack_push_materials: {
+        available: () => true,
+        run: async (order) => {
+            const { runPluginAction } = await import("../order/order.service");
+            const res: any = await runPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
+            return {
+                message: res?.pushed_to_visago
+                    ? `已打包 ${res.file_count} 份材料并推送至 VisaGo`
+                    : `已打包 ${res?.file_count || 0} 份材料为 ZIP`,
+                stage: null,
+                waivers: getStageWaivers(order),
+            };
+        },
+    },
+    ai_email_analyze: {
+        available: () => true,
+        run: async (order) => {
+            const { emailClient } = await import("../../lib/email-client");
+            const { emitEvent, processNextPendingEvents } = await import("../automation/automation.service");
+            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            const emails = accounts.map((a) => a.email).filter(Boolean);
+            if (emails.length === 0) return { message: "订单尚未绑定办签邮箱", stage: null, waivers: getStageWaivers(order) };
+            let emitted = 0;
+            for (const addr of emails) {
+                const list: any = await emailClient.listEmails({ to: addr, limit: 5 }).catch(() => ({ list: [] }));
+                for (const m of list?.list || []) {
+                    if (!m?.id) continue;
+                    const r = await emitEvent({
+                        type: "email.received",
+                        source: "job-ai-email",
+                        order_id: order.id,
+                        dedupe_key: `email:${m.id}`,
+                        payload: { email_id: m.id, from: m.from || "", to: m.to || addr, subject: m.subject || "", snippet: String(m.text || "").slice(0, 800) },
+                    });
+                    if (!r.deduped) emitted++;
+                }
+            }
+            if (emitted > 0) await processNextPendingEvents();
+            return { message: emitted > 0 ? `已送交 AI 解析 ${emitted} 封新邮件` : "暂无新邮件需要 AI 解析", stage: null, waivers: getStageWaivers(order) };
+        },
+    },
+    sync_appointment_from_email: {
+        available: () => true,
+        run: async (order) => {
+            const { emailClient } = await import("../../lib/email-client");
+            const { appendRemark } = await import("../order/order.service");
+            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            let found = 0;
+            for (const acc of accounts) {
+                if (!acc.email) continue;
+                const list: any = await emailClient.listEmails({ to: acc.email, limit: 10 }).catch(() => ({ list: [] }));
+                const hit = (list?.list || []).find((m: any) => /appointment confirmation|payment required/i.test(String(m?.subject || "")));
+                if (hit) {
+                    found++;
+                    if (!acc.actual_place) {
+                        await appendRemark(order.id, `[邮件预约提醒] ${acc.email} 收到：${hit.subject}`, "auto").catch(() => {});
+                    }
+                }
+            }
+            return { message: found > 0 ? `发现 ${found} 封预约确认邮件并已记录` : "未发现新的预约确认邮件", stage: null, waivers: getStageWaivers(order) };
+        },
+    },
+    ai_stage_diagnose: {
+        available: () => true,
+        run: async (order) => {
+            const evaluation = await evaluateOrderStages(order);
+            const cur = evaluation.stages.find((s) => s.id === evaluation.current);
+            const gaps = (cur?.requirements || []).filter((r) => !r.met).map((r) => `${r.label}（${r.detail || "未满足"}）`);
+            if (gaps.length === 0) return { message: "当前阶段无阻塞项", stage: evaluation.current, waivers: getStageWaivers(order) };
+            const { isLlmConfigured, llmChat } = await import("../../lib/llm");
+            let advice = `当前卡在「${cur?.label}」：${gaps.join("；")}`;
+            if (isLlmConfigured()) {
+                const out = await llmChat([{ role: "user", content: `你是签证运营助手，请用一句简短中文给出客服下一步动作建议。订单：${order.order_name}，阻塞项：${gaps.join("；")}` }], { maxTokens: 120 }).catch(() => "");
+                if (out.trim()) advice = out.trim();
+            }
+            const { appendRemark } = await import("../order/order.service");
+            await appendRemark(order.id, `[AI 阶段诊断] ${advice}`, "auto").catch(() => {});
+            return { message: advice, stage: evaluation.current, waivers: getStageWaivers(order) };
+        },
+    },
+    emit_automation_event: {
+        available: () => true,
+        run: async (order) => {
+            const { emitEvent, processNextPendingEvents } = await import("../automation/automation.service");
+            await emitEvent({
+                type: "timer.tick",
+                source: "automation-task",
+                order_id: order.id,
+                payload: { order_id: order.id, order_name: order.order_name },
+            });
+            await processNextPendingEvents();
+            return { message: "已投递至统一事件总线", stage: null, waivers: getStageWaivers(order) };
+        },
+    },
 };
 
 async function runStep(key: string, order: OrderEntity): Promise<JobStepResult> {

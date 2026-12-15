@@ -51,6 +51,62 @@ export const AUTOMATION_HOOKS: AutomationHookMeta[] = [
         global: false,
         stages: ["visa_status"],
     },
+    {
+        key: "auto_issue_confirmation",
+        label: "自动签发 3 天确认单",
+        description: "表单校验通过且未豁免确认单的客户，自动签发有效期 3 天的信息确认单",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "waive_visago_confirmation",
+        label: "VisaGo 自动跳过确认单",
+        description: "识别 VisaGo 来源订单，自动豁免「信息确认」阶段（理由：VisaGo 来源）",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "init_materials",
+        label: "自动初始化材料清单",
+        description: "按每位客户的签证类型自动生成对应的默认材料清单",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "pack_push_materials",
+        label: "打包材料并推送 VisaGo",
+        description: "将已上传材料打包为 ZIP 压缩包，并自动推送下载链接给 VisaGo 客户",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "ai_email_analyze",
+        label: "AI 深度解析办签邮件",
+        description: "调用 AI 扫描办签邮箱最新邮件，识别预约成功、使馆进度、补件或拒签异常并更新订单",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "sync_appointment_from_email",
+        label: "从邮件提取预约时间",
+        description: "扫描办签邮箱中的预约确认/支付提醒邮件，自动写入预约时间与备注",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "ai_stage_diagnose",
+        label: "AI 诊断卡单并给建议",
+        description: "分析当前订单阻塞的阶段与缺失项，由 AI 生成客服下一步处理建议写入备注",
+        global: true,
+        stages: [],
+    },
+    {
+        key: "emit_automation_event",
+        label: "投递至事件总线",
+        description: "向「自动化引擎」持久化事件总线投递订单事件，联动自定义 AI 或 Webhook 流水线",
+        global: true,
+        stages: [],
+    },
 ];
 
 export interface AutomationTriggerMeta {
@@ -61,12 +117,16 @@ export interface AutomationTriggerMeta {
 
 export const AUTOMATION_TRIGGERS: AutomationTriggerMeta[] = [
     { key: "order_created", label: "新建订单", description: "订单被创建时" },
+    { key: "visago_synced", label: "VisaGo 同步", description: "VisaGo 新单同步到评估台时" },
     { key: "visa_type_changed", label: "签证类型变更", description: "订单的签证类型被修改时" },
     { key: "order_cancelled", label: "订单取消", description: "订单被取消时" },
     { key: "order_reopened", label: "订单恢复", description: "已取消的订单被重新打开时" },
     { key: "account_bound", label: "绑定账号", description: "账号池里绑定了账号，或补全了邮箱密码" },
-    { key: "form_submitted", label: "表单提交", description: "客户在 Mike 表单上提交了表单" },
+    { key: "form_submitted", label: "表单提交", description: "客户在内置表单或麦客提交表单时" },
     { key: "confirmation_received", label: "确认单回签", description: "确认单收到回签，或回签被撤销" },
+    { key: "appointment_booked", label: "预约位置确认", description: "录入或识别到实际预约时间时" },
+    { key: "materials_ready", label: "材料准备就绪", description: "材料清单全部就绪或打包完成时" },
+    { key: "email_received", label: "收到新邮件", description: "办签邮箱收到新的签证相关邮件时" },
     { key: "message_received", label: "客户消息", description: "订单对应的聊天收到新消息" },
 ];
 
