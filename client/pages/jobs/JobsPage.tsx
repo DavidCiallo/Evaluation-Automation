@@ -225,6 +225,8 @@ export function JobsPage() {
     const [editing, setEditing] = useState<TaskDraft | null>(null)
     const [selected, setSelected] = useState<string | null>(null)
     const [busy, setBusy] = useState(false)
+    const [page, setPage] = useState(1)
+    const PAGE_SIZE = 10
 
     const load = async (silent = false) => {
         if (!silent) setLoading(true)
@@ -253,6 +255,7 @@ export function JobsPage() {
     }
 
     useEffect(() => {
+        setPage(1)
         load()
         loadTasks()
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -338,15 +341,34 @@ export function JobsPage() {
 
     const detail = jobs.find((j) => j.id === selected) || null
     const activeTasks = tasks.filter((t) => t.enabled)
+    const totalPages = Math.max(1, Math.ceil(jobs.length / PAGE_SIZE))
+    const safePage = Math.min(page, totalPages)
+    const pagedJobs = jobs.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE)
+
+    const STATUS_PILL: Record<JobStatus, string> = {
+        queued: "bg-amber-50 text-amber-700 border-amber-200",
+        running: "bg-blue-50 text-blue-700 border-blue-200",
+        succeeded: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        failed: "bg-red-50 text-red-700 border-red-200",
+    }
 
     return (
-        <div className="space-y-4">
+        <div className="space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+                <div className="space-y-1">
                     <h1 className="text-xl font-semibold tracking-tight">自动化任务</h1>
-                    <p className="text-muted-foreground text-sm">
-                        待处理 {summary.active}，成功 {summary.succeeded}，失败 {summary.failed}
-                    </p>
+                    <div className="flex flex-wrap items-center gap-2 text-xs">
+                        <span className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 font-medium text-amber-700">
+                            待处理 {summary.active}
+                        </span>
+                        <span className="rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-0.5 font-medium text-emerald-700">
+                            成功 {summary.succeeded}
+                        </span>
+                        <span className="rounded-full border border-red-200 bg-red-50 px-2.5 py-0.5 font-medium text-red-700">
+                            失败 {summary.failed}
+                        </span>
+                        <span className="text-muted-foreground">（仅拉取最近 100 条）</span>
+                    </div>
                 </div>
                 <div className="flex items-center gap-2">
                     <Button variant="outline" size="sm" disabled={busy} onClick={clearJobs}>
@@ -473,92 +495,121 @@ export function JobsPage() {
             </div>
 
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
-                <Card>
+                <Card className="overflow-hidden">
                     <CardContent className="p-0">
                         <Table>
-                            <TableHeader>
+                            <TableHeader className="bg-muted/40">
                                 <TableRow>
-                                    <TableHead>任务</TableHead>
-                                    <TableHead>订单</TableHead>
-                                    <TableHead>状态</TableHead>
-                                    <TableHead>当前阶段</TableHead>
-                                    <TableHead>评估后</TableHead>
-                                    <TableHead>触发</TableHead>
-                                    <TableHead>开始</TableHead>
-                                    <TableHead>耗时</TableHead>
+                                    <TableHead className="text-xs">任务</TableHead>
+                                    <TableHead className="text-xs">订单</TableHead>
+                                    <TableHead className="text-xs">状态</TableHead>
+                                    <TableHead className="text-xs">当前阶段</TableHead>
+                                    <TableHead className="text-xs">评估后</TableHead>
+                                    <TableHead className="text-xs">触发</TableHead>
+                                    <TableHead className="text-xs">开始</TableHead>
+                                    <TableHead className="text-xs">耗时</TableHead>
                                 </TableRow>
                             </TableHeader>
                             <TableBody>
                                 {loading && jobs.length === 0 && (
                                     <TableRow>
-                                        <TableCell colSpan={8} className="text-muted-foreground py-10 text-center">
+                                        <TableCell colSpan={8} className="text-muted-foreground py-10 text-center text-sm">
                                             加载中…
                                         </TableCell>
                                     </TableRow>
                                 )}
                                 {!loading && jobs.length === 0 && (
                                     <TableRow>
-                                        <TableCell colSpan={8} className="text-muted-foreground py-10 text-center">
+                                        <TableCell colSpan={8} className="text-muted-foreground py-10 text-center text-sm">
                                             还没有执行记录，点「立即执行」为尚未处理完的订单排队
                                         </TableCell>
                                     </TableRow>
                                 )}
-                                {jobs.map((j) => (
+                                {pagedJobs.map((j) => (
                                     <TableRow
                                         key={j.id}
-                                        className="cursor-pointer"
+                                        className={`cursor-pointer text-xs transition-colors hover:bg-muted/40 ${selected === j.id ? "bg-primary/5" : ""}`}
                                         data-state={selected === j.id ? "selected" : undefined}
                                         onClick={() => setSelected(j.id)}
                                     >
-                                        <TableCell>
+                                        <TableCell className="py-2.5 font-medium">
                                             <button className="text-left hover:underline" onClick={() => setTaskFilter(j.task_id)}>
                                                 {j.task_name}
                                             </button>
                                         </TableCell>
-                                        <TableCell>
+                                        <TableCell className="py-2.5">
                                             <Link
                                                 to={`/orders/${j.order_id}`}
-                                                className="hover:underline"
+                                                className="text-primary font-medium hover:underline"
                                                 onClick={(e) => e.stopPropagation()}
                                             >
                                                 {j.order_name}
                                             </Link>
                                         </TableCell>
-                                        <TableCell>
-                                            <Badge variant={STATUS_VARIANT[j.status]}>{JOB_STATUS_LABEL[j.status]}</Badge>
+                                        <TableCell className="py-2.5">
+                                            <span className={`inline-flex rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_PILL[j.status]}`}>
+                                                {JOB_STATUS_LABEL[j.status]}
+                                            </span>
                                         </TableCell>
-                                        <TableCell>
+                                        <TableCell className="py-2.5">
                                             {j.status === "running" ? (
                                                 "处理中…"
                                             ) : (
-                                                <span className={j.stage_changed ? "" : "text-muted-foreground"}>
+                                                <span className={j.stage_changed ? "font-medium text-emerald-700" : "text-muted-foreground"}>
                                                     {j.stage || "-"}
-                                                    {j.stage_changed ? "（有推进）" : ""}
+                                                    {j.stage_changed ? " · 已推进" : ""}
                                                 </span>
                                             )}
                                         </TableCell>
-                                        <TableCell>
+                                        <TableCell className="py-2.5">
                                             {j.pending_gaps === 0 && j.action_gaps === 0 ? (
                                                 <span className="text-muted-foreground">无待办</span>
                                             ) : j.action_gaps > 0 ? (
-                                                `待办 ${j.pending_gaps} → 需行动 ${j.action_gaps}`
+                                                <span className="text-amber-700">待办 {j.pending_gaps} → 需行动 {j.action_gaps}</span>
                                             ) : (
-                                                `待办 ${j.pending_gaps}（自动处理中）`
+                                                <span className="text-muted-foreground">待办 {j.pending_gaps}（自动处理中）</span>
                                             )}
                                         </TableCell>
-                                        <TableCell className="text-muted-foreground">
+                                        <TableCell className="text-muted-foreground py-2.5">
                                             {j.trigger === "event" && j.trigger_event
                                                 ? triggerLabel(j.trigger_event)
                                                 : TRIGGER_LABEL[j.trigger]}
                                         </TableCell>
-                                        <TableCell className="text-muted-foreground whitespace-nowrap">
+                                        <TableCell className="text-muted-foreground py-2.5 whitespace-nowrap">
                                             {fmtTime(j.started_time)}
                                         </TableCell>
-                                        <TableCell className="text-muted-foreground">{fmtMs(j.duration_ms)}</TableCell>
+                                        <TableCell className="text-muted-foreground py-2.5">{fmtMs(j.duration_ms)}</TableCell>
                                     </TableRow>
                                 ))}
                             </TableBody>
                         </Table>
+                        {jobs.length > 0 && (
+                            <div className="flex items-center justify-between border-t px-4 py-2.5 text-xs">
+                                <span className="text-muted-foreground">
+                                    共 {jobs.length} 条记录 · 第 {safePage} / {totalPages} 页
+                                </span>
+                                <div className="flex items-center gap-1.5">
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2.5 text-xs"
+                                        disabled={safePage <= 1}
+                                        onClick={() => setPage((p) => Math.max(1, p - 1))}
+                                    >
+                                        上一页
+                                    </Button>
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2.5 text-xs"
+                                        disabled={safePage >= totalPages}
+                                        onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                                    >
+                                        下一页
+                                    </Button>
+                                </div>
+                            </div>
+                        )}
                     </CardContent>
                 </Card>
 
