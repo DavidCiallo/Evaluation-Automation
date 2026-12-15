@@ -113,6 +113,10 @@ export interface StandardPluginData {
     stageNotes?: Partial<Record<OrderStageId, string>>;
     /** 按客户 ID 存储的材料清单 */
     materials_by_customer?: Record<string, OrderMaterialItem[]>;
+    /** 打包后的材料压缩包下载链接 */
+    materials_zip_url?: string;
+    materials_zip_name?: string;
+    materials_ready_at?: number;
 }
 
 export const standardManifest: OrderPluginManifest = {

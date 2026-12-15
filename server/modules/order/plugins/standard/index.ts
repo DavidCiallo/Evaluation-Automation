@@ -575,6 +575,74 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             return { ok: true };
         },
 
+        "pack-materials": async (order: OrderEntity, _payload: any, ctx: PluginContext) => {
+            const fs = await import("fs");
+            const path = await import("path");
+            const { buildZip } = await import("../../../lib/mini-zip");
+            const { saveSurveyUpload } = await import("../../survey/survey.service");
+
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const matMap = std.materials_by_customer || {};
+            const customers = std.draft?.customers || std.confirmed?.customers || [];
+            const nameOf = (cid: string) => customers.find((c) => c.id === cid)?.name || "申请人";
+
+            const entries: Array<{ name: string; data: Uint8Array }> = [];
+            const uploadsDir = path.join(process.cwd(), "data", "uploads");
+            for (const [cid, items] of Object.entries(matMap)) {
+                const prefix = customers.length > 1 ? `${nameOf(cid)}_` : "";
+                for (const it of items || []) {
+                    if (!it.file_url) continue;
+                    const fname = path.basename(String(it.file_url).split("?")[0]);
+                    const full = path.join(uploadsDir, fname);
+                    if (!fs.existsSync(full)) continue;
+                    const ext = path.extname(it.file_name || fname) || "";
+                    const entryName = `${prefix}${it.name}${ext}`;
+                    entries.push({ name: entryName, data: fs.readFileSync(full) });
+                }
+            }
+            if (entries.length === 0) throw "当前没有已上传的材料文件可供打包";
+
+            const zipBuf = buildZip(entries);
+            const zipFilename = `${(order.order_name || order.id).replace(/[\\/:*?"<>|\s]+/g, "_")}_材料包.zip`;
+            const saved = await saveSurveyUpload(zipFilename, zipBuf.toString("base64"));
+            const readyAt = Date.now();
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                materials_zip_url: saved.url,
+                materials_zip_name: zipFilename,
+                materials_ready_at: readyAt,
+            });
+
+            // 若订单来自 VisaGo，自动推送压缩包链接给 VisaGo
+            const visagoMatch = JSON.stringify(order.remarks || []).match(/VisaGo \(([A-Z0-9]+)\)/);
+            let pushedToVisaGo = false;
+            if (visagoMatch?.[1]) {
+                const visagoBase = process.env.VISAGO_BASE_URL || "http://192.168.1.14:4200";
+                const publicOrigin = process.env.STUDIO_PUBLIC_URL || "https://studio.noworrytourism.cn";
+                try {
+                    const r = await fetch(`${visagoBase}/api/visa/order/materials-webhook`, {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({
+                            order_id: visagoMatch[1],
+                            zip_url: `${publicOrigin}${saved.url}`,
+                            zip_name: zipFilename,
+                        }),
+                        signal: AbortSignal.timeout(5000),
+                    });
+                    pushedToVisaGo = r.ok;
+                } catch (e) {
+                    console.warn("[pack-materials] push to VisaGo failed:", e);
+                }
+            }
+
+            return {
+                zip_url: saved.url,
+                zip_name: zipFilename,
+                file_count: entries.length,
+                pushed_to_visago: pushedToVisaGo,
+            };
+        },
+
         "classify-materials": async (_order: OrderEntity, payload: any) => {
             const files = Array.isArray(payload?.files) ? payload.files : [];
             const RULES: Array<[RegExp, string]> = [

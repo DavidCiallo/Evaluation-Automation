@@ -90,6 +90,7 @@ export function MaterialsCard({
     const matMap: Record<string, OrderMaterialItem[]> = std.materials_by_customer || {};
 
     const [saving, setSaving] = useState(false);
+    const [packing, setPacking] = useState(false);
     const [newItemText, setNewItemText] = useState<Record<string, string>>({});
     const [uploadingId, setUploadingId] = useState<string | null>(null);
     const [bulkProgress, setBulkProgress] = useState<{
@@ -296,7 +297,32 @@ export function MaterialsCard({
         totalItems += list.length;
         readyItems += list.filter((it) => it.status === "ready").length;
     }
+    const packMaterials = async () => {
+        setPacking(true);
+        try {
+            const res: any = await orderApi.pluginAction({
+                id: order.id,
+                plugin_id: STANDARD_PLUGIN_ID,
+                action: "pack-materials",
+                payload: {},
+                auth,
+            });
+            const info = res?.data?.result;
+            await reload();
+            toast.success(
+                info?.pushed_to_visago
+                    ? `已打包 ${info.file_count} 份材料并自动推送至 VisaGo`
+                    : `已打包 ${info?.file_count || 0} 份材料为 ZIP`,
+            );
+        } catch (e: any) {
+            toast.error(`打包失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setPacking(false);
+        }
+    };
+
     const anyUninitialized = customers.some((c) => !(matMap[c.id]?.length > 0));
+    const hasUploadedFiles = customers.some((c) => (matMap[c.id] || []).some((it) => !!it.file_url));
 
     return (
         <Card>
@@ -310,12 +336,28 @@ export function MaterialsCard({
                         </Badge>
                     )}
                 </div>
-                {customers.length > 0 && anyUninitialized && (
-                    <Button size="sm" variant="outline" onClick={initAll} disabled={saving}>
-                        <Sparkles className="mr-1.5 size-3.5" />
-                        初始化默认清单
-                    </Button>
-                )}
+                <div className="flex items-center gap-2">
+                    {std.materials_zip_url && (
+                        <a
+                            href={std.materials_zip_url}
+                            download={std.materials_zip_name || "材料包.zip"}
+                            className="text-primary text-xs underline underline-offset-2"
+                        >
+                            下载材料包
+                        </a>
+                    )}
+                    {hasUploadedFiles && (
+                        <Button size="sm" variant="default" onClick={packMaterials} disabled={packing || saving}>
+                            {packing ? "打包中..." : "打包并推送"}
+                        </Button>
+                    )}
+                    {customers.length > 0 && anyUninitialized && (
+                        <Button size="sm" variant="outline" onClick={initAll} disabled={saving}>
+                            <Sparkles className="mr-1.5 size-3.5" />
+                            初始化默认清单
+                        </Button>
+                    )}
+                </div>
             </CardHeader>
             <CardContent className="space-y-4">
                 {customers.length === 0 ? (
