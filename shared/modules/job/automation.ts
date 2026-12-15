@@ -101,6 +101,13 @@ export const AUTOMATION_HOOKS: AutomationHookMeta[] = [
         stages: [],
     },
     {
+        key: "ai_custom_agent",
+        label: "AI 自由执行指令（提示词驱动）",
+        description: "按你填写的自然语言提示词，由 AI 自主决定把订单推送至指定阶段、豁免阶段、更新签证状态、签发确认单、打包材料或写备注",
+        global: true,
+        stages: [],
+    },
+    {
         key: "emit_automation_event",
         label: "投递至事件总线",
         description: "向「自动化引擎」持久化事件总线投递订单事件，联动自定义 AI 或 Webhook 流水线",
@@ -142,6 +149,8 @@ export interface AutomationTask {
     schedule_minutes: number;
     /** 只处理还没有成功跑过本任务的订单 */
     only_pending: boolean;
+    /** 自然语言提示词：供「AI 自由执行指令」钩子自主决定调用哪些订单动作 */
+    ai_prompt?: string;
     create_time: number;
     update_time: number | null;
     delete_time: number | null;
@@ -195,6 +204,7 @@ export interface AutomationTaskInput {
     triggers?: unknown;
     schedule_minutes?: unknown;
     only_pending?: unknown;
+    ai_prompt?: unknown;
 }
 
 export function normalizeAutomationTask(input: AutomationTaskInput & { id: string; create_time?: number }, prev?: AutomationTask | null): AutomationTask {
@@ -211,6 +221,7 @@ export function normalizeAutomationTask(input: AutomationTaskInput & { id: strin
                 ? Math.max(0, Math.min(1440, Math.floor(Number(src.schedule_minutes) || 0)))
                 : (prev?.schedule_minutes ?? 0),
         only_pending: src.only_pending !== undefined ? src.only_pending !== false : (prev?.only_pending ?? true),
+        ai_prompt: src.ai_prompt !== undefined ? String(src.ai_prompt || "").trim() : (prev?.ai_prompt ?? ""),
         create_time: prev?.create_time ?? input.create_time ?? Date.now(),
         update_time: prev?.update_time ?? null,
         delete_time: null,

@@ -69,10 +69,11 @@ interface TaskDraft {
     triggers: string[]
     schedule_minutes: number
     only_pending: boolean
+    ai_prompt?: string
 }
 
 function draftOf(t: AutomationTask): TaskDraft {
-    return { ...t, hooks: [...t.hooks], triggers: [...t.triggers] }
+    return { ...t, hooks: [...t.hooks], triggers: [...t.triggers], ai_prompt: t.ai_prompt || "" }
 }
 
 const EMPTY_DRAFT: TaskDraft = {
@@ -82,6 +83,7 @@ const EMPTY_DRAFT: TaskDraft = {
     triggers: [],
     schedule_minutes: 0,
     only_pending: true,
+    ai_prompt: "",
 }
 
 function TaskEditor({ draft, busy, onClose, onSave }: {
@@ -198,6 +200,18 @@ function TaskEditor({ draft, busy, onClose, onSave }: {
                     </label>
                 </div>
 
+                <div className="space-y-1.5">
+                    <label className="text-xs font-medium">
+                        AI 自然语言指令（勾选「AI 自由执行指令」时生效，支持直接推送阶段、豁免、更新状态、签发确认单、打包材料、写备注）
+                    </label>
+                    <textarea
+                        className="border-input bg-background min-h-[76px] w-full rounded-md border p-2 text-xs outline-none focus:ring-1 focus:ring-primary"
+                        value={d.ai_prompt || ""}
+                        onChange={(e) => set({ ai_prompt: e.target.value })}
+                        placeholder="例如：如果订单来自 VisaGo 且客户表单已填完，自动豁免确认单并把订单推送至账号分配阶段；若备注出现补件字样，写备注提醒客服。"
+                    />
+                </div>
+
                 <div className="flex justify-end gap-2">
                     <Button variant="outline" size="sm" onClick={onClose}>
                         取消
@@ -282,6 +296,7 @@ export function JobsPage() {
                 triggers: d.triggers,
                 schedule_minutes: d.schedule_minutes,
                 only_pending: d.only_pending,
+                ai_prompt: d.ai_prompt || "",
                 auth,
             }
             const res: any = d.id ? await jobApi.updateTask({ ...payload, id: d.id }) : await jobApi.createTask(payload)

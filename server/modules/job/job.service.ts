@@ -305,6 +305,121 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             return { message: advice, stage: evaluation.current, waivers: getStageWaivers(order) };
         },
     },
+    ai_custom_agent: {
+        available: () => true,
+        run: async (order, aiPrompt) => {
+            const instruction = String(aiPrompt || "").trim();
+            if (!instruction) return { message: "未填写 AI 指令，跳过", stage: null, waivers: getStageWaivers(order) };
+            const { isLlmConfigured, llmChat } = await import("../../lib/llm");
+            if (!isLlmConfigured()) throw new Error("LLM 未配置，无法执行 AI 自由指令");
+
+            const { precedingStages } = await import("../../../shared/modules/order/stage");
+            const { appendRemark, setOrderVisaType, runPluginAction } = await import("../order/order.service");
+            const evaluation = await evaluateOrderStages(order);
+            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+
+            const ctx = {
+                order_id: order.id,
+                order_name: order.order_name,
+                visa_type: order.visa_type,
+                source: order.source,
+                current_stage: evaluation.current,
+                stages: evaluation.stages.map((s) => ({
+                    id: s.id,
+                    label: s.label,
+                    state: s.state,
+                    missing: s.requirements.filter((r) => !r.met).map((r) => `${r.label}:${r.detail || ""}`),
+                })),
+                customers: effectiveCustomers(order).map((c) => ({ name: c.name, departure: c.departure, destination: c.destination })),
+                accounts: accounts.map((a) => ({ id: a.id, email: a.email, platforms: a.platforms, actual_place: a.actual_place, visa_status: a.visa_status })),
+                recent_remarks: (order.remarks || []).slice(-5).map((r: any) => r?.content || String(r)),
+            };
+
+            const sys = `你是签证订单自动化执行代理。根据用户自然语言指令和订单当前状态，决定要调用哪些工具。
+可用工具：
+1. push_to_stage: {"stage_id": "order_info|form_collection|info_confirmation|account_allocation|registration|appointment|materials|visa_status|completion", "reason": "推送原因"} — 自动豁免前置未完成阶段，直接把订单推到目标阶段
+2. waive_stage: {"stage_id": "...", "reason": "..."} — 豁免单个阶段
+3. set_visa_type: {"visa_type": "fr|es|schengen"} — 设置签证类型
+4. update_visa_status: {"status": "submitted|to_embassy|returning|ready_pickup|completed"} — 更新该订单下所有签证中心账号的签证状态
+5. issue_confirmation: {} — 为表单校验通过的客户签发 3 天确认单
+6. init_materials: {} — 初始化默认材料清单
+7. pack_push_materials: {} — 打包已上传材料为 ZIP 并推送给 VisaGo
+8. add_remark: {"content": "..."} — 写入订单备注
+
+只返回纯 JSON，格式：{"actions": [{"tool": "工具名", "args": {...}}], "summary": "一句话说明执行了什么"}。如果当前订单不需要任何操作，返回 {"actions": [], "summary": "无需操作"}。`;
+
+            const raw = await llmChat(
+                [
+                    { role: "system", content: sys },
+                    { role: "user", content: `【用户指令】\n${instruction}\n\n【订单状态】\n${JSON.stringify(ctx, null, 2)}` },
+                ],
+                { maxTokens: 500 },
+            );
+            const m = raw.match(/\{[\s\S]*\}/);
+            if (!m) throw new Error("AI 未返回可解析的动作 JSON");
+            const parsed = JSON.parse(m[0]) as { actions?: Array<{ tool: string; args?: Record<string, any> }>; summary?: string };
+            const executed: string[] = [];
+
+            for (const act of parsed.actions || []) {
+                const args = act.args || {};
+                if (act.tool === "push_to_stage" && args.stage_id) {
+                    const targetStage = String(args.stage_id) as any;
+                    const prevStages = precedingStages(targetStage);
+                    const fresh = (await orderRepo.findOne({ id: order.id })) || order;
+                    const waivers = { ...getStageWaivers(fresh) };
+                    const curEval = await evaluateOrderStages(fresh);
+                    for (const ps of prevStages) {
+                        const st = curEval.stages.find((x) => x.id === ps);
+                        if (st && st.state !== "done" && st.state !== "skipped") {
+                            waivers[ps] = { by: "AI 代理", time: Date.now(), reason: String(args.reason || "AI 指令推送阶段") };
+                        }
+                    }
+                    const freshStd = (fresh.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                    await orderRepo.update(
+                        { id: order.id },
+                        { data: { ...(fresh.data || {}), [STANDARD_PLUGIN_ID]: { ...freshStd, stageWaivers: waivers } } },
+                    );
+                    executed.push(`推送至 ${targetStage}`);
+                } else if (act.tool === "waive_stage" && args.stage_id) {
+                    const fresh = (await orderRepo.findOne({ id: order.id })) || order;
+                    const waivers = { ...getStageWaivers(fresh) };
+                    waivers[String(args.stage_id) as any] = { by: "AI 代理", time: Date.now(), reason: String(args.reason || "AI 指令豁免") };
+                    const freshStd = (fresh.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                    await orderRepo.update(
+                        { id: order.id },
+                        { data: { ...(fresh.data || {}), [STANDARD_PLUGIN_ID]: { ...freshStd, stageWaivers: waivers } } },
+                    );
+                    executed.push(`豁免 ${args.stage_id}`);
+                } else if (act.tool === "set_visa_type" && args.visa_type) {
+                    await setOrderVisaType(order.id, String(args.visa_type));
+                    executed.push(`签证类型→${args.visa_type}`);
+                } else if (act.tool === "update_visa_status" && args.status) {
+                    for (const acc of accounts) {
+                        await accountPoolRepo.update({ id: acc.id }, { visa_status: String(args.status) as any, visa_status_time: Date.now() });
+                    }
+                    executed.push(`签证状态→${args.status}`);
+                } else if (act.tool === "issue_confirmation") {
+                    const { issueForOrder } = await import("../confirmation/confirmation.service");
+                    const r = await issueForOrder(order.id);
+                    executed.push(`签发确认单 ${r.created} 份`);
+                } else if (act.tool === "init_materials") {
+                    await HOOKS.init_materials.run(order);
+                    executed.push("初始化材料清单");
+                } else if (act.tool === "pack_push_materials") {
+                    await runPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
+                    executed.push("打包并推送材料");
+                } else if (act.tool === "add_remark" && args.content) {
+                    await appendRemark(order.id, `[AI 指令] ${String(args.content)}`, "auto");
+                    executed.push("写入备注");
+                }
+            }
+
+            const finalEval = await evaluateOrderStages((await orderRepo.findOne({ id: order.id })) || order);
+            const msg = executed.length > 0 ? `${executed.join("、")}${parsed.summary ? `（${parsed.summary}）` : ""}` : (parsed.summary || "AI 判断无需操作");
+            return { message: msg, stage: finalEval.current, waivers: getStageWaivers(order) };
+        },
+    },
     emit_automation_event: {
         available: () => true,
         run: async (order) => {
@@ -321,14 +436,14 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
     },
 };
 
-async function runStep(key: string, order: OrderEntity): Promise<JobStepResult> {
+async function runStep(key: string, order: OrderEntity, aiPrompt?: string): Promise<JobStepResult> {
     const hook = HOOKS[key];
     const label = hookMeta(key)?.label || key;
     if (!hook) return { key, label, status: "skipped", message: "未知步骤", duration_ms: 0 };
     if (!hook.available()) return { key, label, status: "skipped", message: "未配置", duration_ms: 0 };
     const start = Date.now();
     try {
-        const run = await hook.run(order);
+        const run = await hook.run(order, aiPrompt);
         return { key, label, status: "succeeded", message: run.message, duration_ms: Date.now() - start };
     } catch (e) {
         const message = e instanceof Error ? e.message : String(e);
@@ -354,9 +469,10 @@ async function execute(id: string): Promise<void> {
     const steps: JobStepResult[] = [];
     let error: string | null = "订单已取消或不存在";
     const order = await orderRepo.findOne({ id: job.order_id });
+    const task = job.task_id ? await taskRepo.findOne({ id: job.task_id }) : null;
     if (order && !order.cancelled_at && !order.delete_time) {
         const plan = job.steps_plan || [];
-        for (const key of plan) steps.push(await runStep(key, order));
+        for (const key of plan) steps.push(await runStep(key, order, task?.ai_prompt));
         error = steps.find((s) => s.status === "failed")?.message ?? null;
         if (!error && plan.includes("refresh_stage")) {
             const evaluation = await evaluateOrderStages(order);
