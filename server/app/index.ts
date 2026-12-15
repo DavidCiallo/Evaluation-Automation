@@ -17,6 +17,8 @@ import { caseMount } from "../modules/case/case.controller";
 import { confirmationMount } from "../modules/confirmation/confirmation.controller";
 import { contractMount } from "../modules/contract/contract.controller";
 import { surveyMount } from "../modules/survey/survey.controller";
+import { automationMount } from "../modules/automation/automation.controller";
+import { startAutomationEngine } from "../modules/automation/automation.service";
 import { accountPoolMount } from "../modules/account-pool/account-pool.controller";
 import { robotTaskMount } from "../modules/robot-task/robot-task.controller";
 import { formMount } from "../modules/form/form.controller";
@@ -96,6 +98,7 @@ if (!sdk.pollerEnabled) {
 
 startMetricsJob();
 startMikeIngest();
+startAutomationEngine();
 startEmailLinkJob();
 startVisaStatusJob();
 startConfirmationSyncJob();
@@ -195,6 +198,7 @@ Bun.serve({
                 confirmationMount,
                 contractMount,
                 surveyMount,
+    automationMount,
                 accountPoolMount,
                 robotTaskMount,
                 formMount,
@@ -235,6 +239,7 @@ Bun.serve({
             confirmationMount,
             contractMount,
             surveyMount,
+    automationMount,
             accountPoolMount,
             robotTaskMount,
             formMount,

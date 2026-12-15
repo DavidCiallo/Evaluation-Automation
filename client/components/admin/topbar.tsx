@@ -12,6 +12,7 @@ const titleMap: Record<string, string> = {
   "/workbench": "客服工作台",
   "/orders": "订单管理",
   "/surveys": "表单管理",
+  "/automation": "自动化引擎",
   "/contracts": "确认单管理",
   "/emails": "邮件中心",
   "/account": "客服账号",

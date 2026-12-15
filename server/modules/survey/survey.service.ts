@@ -557,6 +557,8 @@ export async function recordComplete(input: { item_id: string; code: string }): 
     const rows = await getRecords(itemId);
     if (rows.length === 0) throw "记录不存在";
     await syncLinkedOrdersOnComplete(itemId);
+    const { emitEvent } = await import("../automation/automation.service");
+    void emitEvent({ type: "survey.submitted", source: "survey", payload: { item_id: itemId } }).catch(() => {});
     return { submitted: true };
 }
 

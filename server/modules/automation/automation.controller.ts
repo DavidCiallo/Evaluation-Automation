@@ -1,0 +1,78 @@
+import { automationRoutes } from "../../../shared/modules/automation/automation.router";
+import * as svc from "./automation.service";
+
+async function events(req: any) {
+    return svc.listEvents({
+        status: req?.status,
+        type: req?.type,
+        limit: req?.limit ? Number(req.limit) : 50,
+    });
+}
+
+async function emit(req: any) {
+    if (!req?.type) throw "type is required";
+    const res = await svc.emitEvent({
+        type: String(req.type),
+        source: req?.source ? String(req.source) : "api",
+        order_id: req?.order_id ? String(req.order_id) : null,
+        dedupe_key: req?.dedupe_key ? String(req.dedupe_key) : undefined,
+        payload: req?.payload && typeof req.payload === "object" ? req.payload : {},
+    });
+    void svc.processNextPendingEvents();
+    return res;
+}
+
+async function retry(req: any) {
+    if (!req?.id) throw "id is required";
+    const res = await svc.retryEvent(String(req.id));
+    void svc.processNextPendingEvents();
+    return res;
+}
+
+async function pipelines() {
+    return { list: await svc.listPipelines() };
+}
+
+async function pipelineSave(req: any) {
+    return {
+        pipeline: await svc.savePipeline({
+            id: req?.id ? String(req.id) : undefined,
+            name: String(req?.name || ""),
+            description: req?.description ? String(req.description) : "",
+            enabled: req?.enabled !== false,
+            trigger_event: String(req?.trigger_event || "email.received"),
+            match_keyword: req?.match_keyword ? String(req.match_keyword) : "",
+            mode: req?.mode === "ai" ? "ai" : "rule",
+            ai_prompt: req?.ai_prompt ? String(req.ai_prompt) : "",
+            actions: Array.isArray(req?.actions) ? req.actions : [],
+        }),
+    };
+}
+
+async function pipelineToggle(req: any) {
+    if (!req?.id) throw "id is required";
+    return svc.togglePipeline(String(req.id), Boolean(req?.enabled));
+}
+
+async function pipelineDelete(req: any) {
+    if (!req?.id) throw "id is required";
+    return svc.deletePipeline(String(req.id));
+}
+
+async function seed() {
+    return svc.seedDefaultPipelines();
+}
+
+export const automationMount = {
+    routes: automationRoutes,
+    handlers: {
+        events,
+        emit,
+        retry,
+        pipelines,
+        pipelineSave,
+        pipelineToggle,
+        pipelineDelete,
+        seed,
+    },
+};

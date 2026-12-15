@@ -23,6 +23,7 @@ import { CasesPage } from "./pages/cases/CasesPage";
 import { CaseDetailPage } from "./pages/cases/CaseDetailPage";
 import { CustomerPage } from "./pages/customers/CustomerPage";
 import { EmailsPage } from "./pages/emails/EmailsPage";
+import { AutomationPage } from "./pages/automation/AutomationPage";
 import { JobsPage } from "./pages/jobs/JobsPage";
 import { SettingsPage } from "./pages/settings/SettingsPage";
 import { StatisticsPage } from "./pages/settings/StatisticsPage";
@@ -59,6 +60,7 @@ export default function App() {
                             <Route path="/surveys" element={<SurveysPage />} />
                             <Route path="/customers" element={<CustomerPage />} />
                             <Route path="/emails" element={<EmailsPage />} />
+            <Route path="/automation" element={<AutomationPage />} />
                             <Route path="/jobs" element={<JobsPage />} />
                             <Route path="/account" element={<AccountPage />} />
                             <Route path="/statistics" element={<StatisticsPage />} />

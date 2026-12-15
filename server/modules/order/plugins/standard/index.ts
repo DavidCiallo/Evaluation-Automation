@@ -635,6 +635,14 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 }
             }
 
+            const { emitEvent } = await import("../../automation/automation.service");
+            void emitEvent({
+                type: "material.packed",
+                source: "materials",
+                order_id: order.id,
+                payload: { order_id: order.id, zip_url: saved.url, zip_name: zipFilename, file_count: entries.length, pushed_to_visago: pushedToVisaGo },
+            }).catch(() => {});
+
             return {
                 zip_url: saved.url,
                 zip_name: zipFilename,
