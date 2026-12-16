@@ -103,13 +103,18 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             const evaluation = await evaluateOrderStages(order);
             const run: StepRun = { message: null, stage: evaluation.current, waivers: getStageWaivers(order) };
             if (evaluation.current !== "form_collection" || run.waivers.form_collection) return run;
-            const bind = evaluation.stages
-                .find((s) => s.id === "form_collection")
-                ?.requirements.find((r) => r.key === "forms_assigned");
-            if (!bind || bind.met) return run;
+            const formStage = evaluation.stages.find((s) => s.id === "form_collection");
+            const bind = formStage?.requirements.find((r) => r.key === "forms_assigned");
+            const valid = formStage?.requirements.find((r) => r.key === "forms_valid");
+            if (bind?.met && valid?.met) return run;
             const { result } = await dispatchPluginAction(order.id, "standard", "auto-bind-mike", { only_missing: true });
             const n = Array.isArray(result?.bound) ? result.bound.length : 0;
-            return { ...run, message: n > 0 ? `自动绑定表单 ${n} 份` : null };
+            const after = await evaluateOrderStages((await orderRepo.findOne({ id: order.id })) || order);
+            return {
+                ...run,
+                stage: after.current,
+                message: n > 0 ? `自动绑定表单 ${n} 份` : !valid?.met && after.current !== "form_collection" ? "表单重检通过并推进阶段" : null,
+            };
         },
     },
     dispatch_registration: {

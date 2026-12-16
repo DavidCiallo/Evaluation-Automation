@@ -418,6 +418,9 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 }
                 const { forms: checked } = await refreshFormExtractions(customers, [...forms, ...added]);
                 await ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: checked });
+            } else if (forms.some((f) => f.status === "completed" && (!f.extraction || f.extraction.error))) {
+                const { forms: checked } = await refreshFormExtractions(customers, forms);
+                await ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: checked });
             }
             return { bound: added, skipped };
         },
