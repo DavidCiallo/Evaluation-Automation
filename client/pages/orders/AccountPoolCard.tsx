@@ -6,6 +6,7 @@ import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/cli
 import { Button } from "@/client/components/ui/button"
 import { Input } from "@/client/components/ui/input"
 import { AttachmentList } from "@/client/components/AttachmentList"
+import { CountryFlag, placeToIso } from "@/client/components/CountryFlag"
 import { accountPoolApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
 import { stageBlockReason, stageNotStartedReason } from "@/client/pages/orders/StageBar"
@@ -55,12 +56,14 @@ export function AccountPoolCard({
     customers,
     stages,
     reload,
+    orderVersion,
 }: {
     orderId: string
     order?: { visa_type?: string | null; visa_type_label?: string | null }
     customers: Array<{ id: string; name: string; departure?: string | null; destination?: string | null }>
     stages?: OrderStageView[]
     reload?: () => void
+    orderVersion?: number
 }) {
     const auth = getAuth()
     const [accounts, setAccounts] = useState<PoolAccountDTO[]>([])
@@ -68,7 +71,13 @@ export function AccountPoolCard({
     const [busy, setBusy] = useState(false)
     const [revealed, setRevealed] = useState<Record<string, string>>({})
     const [newLink, setNewLink] = useState<Record<string, string>>({})
-    const [platformTab, setPlatformTab] = useState<PoolPlatform>("fv")
+    const [platformTab, setPlatformTab] = useState<PoolPlatform>(() => {
+        if (order?.visa_type === "fr") return "fv"
+        if (order?.visa_type === "es") return "bls"
+        if (order?.visa_type === "schengen") return "vfs"
+        return "fv"
+    })
+    const [showArchived, setShowArchived] = useState(false)
 
     const customerName = (id: string) => customers.find((c) => c.id === id)?.name || id
     const needsFv = (a: PoolAccountDTO) => a.platforms.some((p) => PLATFORM_OUTPUT[p] === "fv_number")
@@ -88,9 +97,9 @@ export function AccountPoolCard({
     }
 
     useEffect(() => {
-        if (orderId) load()
+        if (orderId) load(accounts.length > 0)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [orderId])
+    }, [orderId, orderVersion])
 
     const run = async (fn: () => Promise<any>, okMsg?: string) => {
         setBusy(true)
@@ -139,7 +148,9 @@ export function AccountPoolCard({
         }
     }
 
-    const assigned = new Set(accounts.flatMap((a) => a.customer_ids))
+    const activeAccounts = accounts.filter((a) => !a.archived)
+    const archivedAccounts = accounts.filter((a) => a.archived)
+    const assigned = new Set(activeAccounts.flatMap((a) => a.customer_ids))
     const unassigned = customers.filter((c) => !assigned.has(c.id))
     const poolBlocked = stageNotStartedReason(stages, "account_allocation")
     const poolProgress = stageBlockReason(stages, "account_allocation")
@@ -168,11 +179,11 @@ export function AccountPoolCard({
                             size="sm"
                             variant="outline"
                             disabled={busy || !!poolBlocked}
-                            title={poolBlocked || "加一个账号，平台和客户随后自己指定"}
-                            onClick={() => run(() => accountPoolApi.plan({ order_id: orderId, auth }), "已加一个账号")}
+                            title={poolBlocked || `在当前 ${platformTab.toUpperCase()} 平台下新建一个账号`}
+                            onClick={() => run(() => accountPoolApi.plan({ order_id: orderId, platform: platformTab, auth } as any), `已加一个 ${platformTab.toUpperCase()} 账号`)}
                         >
                             <Plus className="size-4" />
-                            拟定账号
+                            拟定 {platformTab.toUpperCase()} 账号
                         </Button>
                     </div>
                 </div>
@@ -192,27 +203,31 @@ export function AccountPoolCard({
                     </div>
                 )}
 
-                {accounts.length > 0 && (() => {
+                {activeAccounts.length > 0 && (() => {
                     const orderDst = customers.find((c) => c.destination)?.destination || ""
-                    const dstLabel = orderDst ? `${placeFlag(orderDst)} ${orderDst}` : ""
-                    const PLATFORM_SUB: Record<string, string> = {
-                        fv: "🇫🇷 France-Visas",
-                        tls: dstLabel || "TLScontact",
-                        vfs: dstLabel || "VFS Global",
-                        bls: dstLabel || "BLS International",
-                        es: "🇪🇸 西班牙",
-                        other: "其他平台",
+                    const platDstName = (plat: PoolPlatform) => {
+                        const hit = activeAccounts.find((a) => a.platforms.includes(plat) && a.destination)?.destination
+                        return hit || (plat === "bls" ? "西班牙" : plat === "fv" ? "法国" : orderDst)
+                    }
+                    const PLATFORM_SUB: Record<string, { flagPlace?: string; text: string }> = {
+                        fv: { flagPlace: "法国", text: "France-Visas" },
+                        tls: { flagPlace: platDstName("tls") || undefined, text: platDstName("tls") || "TLScontact" },
+                        vfs: { flagPlace: platDstName("vfs") || undefined, text: platDstName("vfs") || "VFS Global" },
+                        bls: { flagPlace: platDstName("bls") || "西班牙", text: platDstName("bls") || "BLS International" },
+                        es: { flagPlace: "西班牙", text: "西班牙" },
+                        other: { text: "其他平台" },
                     }
                     const tabList = POOL_PLATFORMS.filter(
                         (p) =>
                             ["fv", "tls", "vfs", "bls"].includes(p.value) ||
-                            accounts.some((a) => a.platforms.includes(p.value)),
+                            activeAccounts.some((a) => a.platforms.includes(p.value)),
                     )
                     return (
                         <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
                             {tabList.map((p) => {
-                                const cnt = accounts.filter((a) => a.platforms.includes(p.value)).length
+                                const cnt = activeAccounts.filter((a) => a.platforms.includes(p.value)).length
                                 const active = platformTab === p.value
+                                const sub = PLATFORM_SUB[p.value] || { text: p.label }
                                 return (
                                     <button
                                         key={p.value}
@@ -236,8 +251,9 @@ export function AccountPoolCard({
                                                 {cnt}
                                             </span>
                                         </div>
-                                        <span className="text-muted-foreground mt-1 truncate text-xs">
-                                            {PLATFORM_SUB[p.value] || p.label}
+                                        <span className="text-muted-foreground mt-1.5 flex items-center gap-1.5 truncate text-xs">
+                                            {sub.flagPlace && <CountryFlag place={sub.flagPlace} size="xs" />}
+                                            <span className="truncate">{sub.text}</span>
                                         </span>
                                     </button>
                                 )
@@ -246,24 +262,28 @@ export function AccountPoolCard({
                     )
                 })()}
 
-                {accounts
-                    .filter((a) => a.platforms.includes(platformTab))
+                {activeAccounts
+                    .filter((a) => a.platforms.includes(platformTab) || a.platforms.length === 0)
                     .map((a) => {
                         const showRoute = a.platforms.some((p) => p === "tls" || p === "vfs" || p === "bls")
                         const refCustomer =
                             customers.find((c) => a.customer_ids.includes(c.id)) || customers[0]
-                        const depFlag = placeFlag(refCustomer?.departure)
-                        const dstFlag = placeFlag(refCustomer?.destination)
+                        const depPlace = a.departure || refCustomer?.departure
+                        const dstPlace = a.destination || refCustomer?.destination
+                        const hasDep = !!placeToIso(depPlace)
+                        const hasDst = !!placeToIso(dstPlace)
                         return (
                     <div key={a.id} className="space-y-3 rounded-md border px-3 py-3">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="text-sm font-medium">{a.label || `账号 ${a.seq}`}</span>
-                            {showRoute && (depFlag || dstFlag) && (
+                            {showRoute && (hasDep || hasDst) && (
                                 <span
-                                    className="bg-muted/70 inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs"
-                                    title={`${refCustomer?.departure || ""} → ${refCustomer?.destination || ""}`}
+                                    className="bg-muted/70 inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs"
+                                    title={`${depPlace || ""} → ${dstPlace || ""}`}
                                 >
-                                    {depFlag || "🏳️"} → {dstFlag || "🏳️"}
+                                    {hasDep && <CountryFlag place={depPlace} size="xs" />}
+                                    {hasDep && hasDst && <span className="text-muted-foreground">→</span>}
+                                    {hasDst && <CountryFlag place={dstPlace} size="xs" />}
                                 </span>
                             )}
                             {a.outputs_ready ? (
@@ -542,6 +562,49 @@ export function AccountPoolCard({
                     </div>
                         )
                     })}
+
+                {archivedAccounts.length > 0 && (
+                    <div className="border-t pt-3">
+                        <button
+                            type="button"
+                            className="text-muted-foreground hover:text-foreground text-xs font-medium"
+                            onClick={() => setShowArchived((v) => !v)}
+                        >
+                            {showArchived ? "收起" : "展开"}历史 / 已归档账号（{archivedAccounts.length}，不参与阶段校验）
+                        </button>
+                        {showArchived && (
+                            <div className="mt-2 space-y-2">
+                                {archivedAccounts.map((a) => (
+                                    <div
+                                        key={a.id}
+                                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-dashed bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+                                    >
+                                        <div className="flex items-center gap-2">
+                                            <span className="font-medium text-foreground/80">
+                                                {a.label || `账号 ${a.seq}`}
+                                            </span>
+                                            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                                                {a.platforms_label}
+                                            </span>
+                                            {a.destination && (
+                                                <span className="inline-flex items-center gap-1">
+                                                    <CountryFlag place={a.destination} size="xs" />
+                                                    {a.destination}
+                                                </span>
+                                            )}
+                                            {a.email && <span className="font-mono">{a.email}</span>}
+                                        </div>
+                                        {a.archived_reason && (
+                                            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px]">
+                                                {a.archived_reason}
+                                            </span>
+                                        )}
+                                    </div>
+                                ))}
+                            </div>
+                        )}
+                    </div>
+                )}
             </CardContent>
         </Card>
     )

@@ -21,6 +21,8 @@ import { ORDER_STAGES } from "../../../shared/modules/order/stage"
 import { OrderStageBar, fmtDuration, fmtStamp, timeScaleMsPerPercent } from "./StageBar"
 import { ensureClientPluginsRegistered } from "./plugins/index"
 import { getEnabledClientOrderPlugins } from "./plugin-registry"
+import { CountryFlag, placeToIso, placeToCountryLabel } from "@/client/components/CountryFlag"
+import { STANDARD_PLUGIN_ID, orderDisplayTitle, type StandardPluginData } from "../../../shared/modules/order/plugins/standard.manifest"
 
 ensureClientPluginsRegistered()
 
@@ -76,6 +78,26 @@ function saveFilters(f: SavedFilters) {
 
 function stageLabelOf(o: OrderDTO): string | null {
     return (o.stages || []).find((s) => s.state === "ready")?.label || null
+}
+
+function orderDepartureCountry(o: OrderDTO): string {
+    const std = (o.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData
+    const customers = std.draft?.customers || std.confirmed?.customers || []
+    const dep = customers.map((c) => String(c.departure || "").trim()).find(Boolean)
+    return dep ? placeToCountryLabel(dep) : ""
+}
+
+function orderTargetCountries(o: OrderDTO): string[] {
+    const std = (o.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData
+    const activeTracks = (std.country_tracks || []).filter((t) => t.status !== "archived").map((t) => t.country).filter(Boolean)
+    if (activeTracks.length > 0) return [...new Set(activeTracks)]
+    const customers = std.draft?.customers || std.confirmed?.customers || []
+    const dests = customers.map((c) => String(c.destination || "").trim()).filter(Boolean)
+    if (dests.length > 0) return [...new Set(dests)]
+    if (o.visa_type === "fr") return ["法国"]
+    if (o.visa_type === "es") return ["西班牙"]
+    if (o.order_name && placeToIso(o.order_name)) return [o.order_name]
+    return []
 }
 
 const APP_BADGE_CLASS: Record<string, string> = {
@@ -285,7 +307,7 @@ export function OrdersPage() {
                     </div>
                 </CardHeader>
                 <CardContent>
-                    {loading && (
+                    {loading && orders.length === 0 && (
                         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                             {Array.from({ length: 8 }).map((_, i) => (
                                 <Skeleton key={i} className="h-40 w-full" />
@@ -299,9 +321,11 @@ export function OrdersPage() {
                         </p>
                     )}
 
-                    {!loading && orders.length > 0 && view === "stage" && (
-                        <div className="space-y-2.5">
-                            {orders.map((o) => (
+                    {orders.length > 0 && view === "stage" && (
+                        <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
+                            {orders.map((o) => {
+                                const countries = orderTargetCountries(o)
+                                return (
                                 <Link
                                     key={o.id}
                                     to={`/orders/${o.id}`}
@@ -309,8 +333,15 @@ export function OrdersPage() {
                                 >
                                     <div className="mb-3 flex items-center gap-2">
                                         <span className="truncate text-base font-medium">
-                                            {o.order_name || o.customer_name || "未命名订单"}
+                                            {orderDisplayTitle(o)}
                                         </span>
+                                        {countries.length > 0 && (
+                                            <span className="inline-flex shrink-0 items-center gap-1">
+                                                {countries.map((c) => (
+                                                    <CountryFlag key={c} place={c} size="xs" />
+                                                ))}
+                                            </span>
+                                        )}
                                         {o.stages_done && (
                                             <Badge variant="outline" className="shrink-0 px-1 text-[10px]">
                                                 已完结
@@ -326,13 +357,16 @@ export function OrdersPage() {
                                     </div>
                                     <OrderStageBar stages={o.stages} current={o.current_stage} compact stoppedAt={o.cancelled_at ? o.current_stage : null} />
                                 </Link>
-                            ))}
+                                )
+                            })}
                         </div>
                     )}
 
-                    {!loading && orders.length > 0 && view === "time" && (
-                        <div className="space-y-2.5">
-                            {orders.map((o) => (
+                    {orders.length > 0 && view === "time" && (
+                        <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
+                            {orders.map((o) => {
+                                const countries = orderTargetCountries(o)
+                                return (
                                 <Link
                                     key={o.id}
                                     to={`/orders/${o.id}`}
@@ -340,8 +374,15 @@ export function OrdersPage() {
                                 >
                                     <div className="mb-3 flex items-center gap-2">
                                         <span className="truncate text-base font-medium">
-                                            {o.order_name || o.customer_name || "未命名订单"}
+                                            {orderDisplayTitle(o)}
                                         </span>
+                                        {countries.length > 0 && (
+                                            <span className="inline-flex shrink-0 items-center gap-1">
+                                                {countries.map((c) => (
+                                                    <CountryFlag key={c} place={c} size="xs" />
+                                                ))}
+                                            </span>
+                                        )}
                                         <span className="text-muted-foreground ml-auto shrink-0 text-xs">
                                             {fmtStamp(o.create_time)} · 整单{" "}
                                             {fmtDuration(o.duration_ms || 0)}
@@ -356,40 +397,61 @@ export function OrdersPage() {
                                         timeScale={timeScale}
                                     />
                                 </Link>
-                            ))}
+                                )
+                            })}
                         </div>
                     )}
 
-                    {!loading && orders.length > 0 && view === "card" && (
-                        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-                            {orders.map((o) => (
+                    {orders.length > 0 && view === "card" && (
+                        <div className={`grid gap-4 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${loading ? "pointer-events-none opacity-60" : ""}`}>
+                            {orders.map((o) => {
+                                const depCountry = orderDepartureCountry(o)
+                                const countries = orderTargetCountries(o)
+                                return (
                                 <Link key={o.id} to={`/orders/${o.id}`}>
                                     <Card className="hover:border-primary/50 hover:shadow-md h-full cursor-pointer transition">
                                         <CardHeader className="pb-2">
                                             <div className="flex items-start justify-between gap-2">
                                                 <div className="min-w-0">
                                                     <div className="truncate font-semibold">
-                                                        {o.order_name || o.customer_remark || o.customer_name || "未命名订单"}
+                                                        {orderDisplayTitle(o)}
                                                     </div>
                                                     <div className="text-muted-foreground text-xs">
                                                         #{o.id.slice(0, 8)} · {fmtStamp(o.create_time)}
                                                     </div>
                                                 </div>
-                                                {o.visa_type_label && <Badge variant="outline">{o.visa_type_label}</Badge>}
                                                 {o.cancelled_at ? <Badge variant="destructive">已取消</Badge> : null}
                                             </div>
                                         </CardHeader>
                                         <CardContent className="space-y-2">
-                                            {o.applicants_summary && o.applicants_summary.length > 0 && (
-                                                <div className="flex flex-wrap gap-1">
-                                                    {o.applicants_summary.map((a) => (
+                                            {(depCountry || countries.length > 0) && (
+                                                <div className="flex flex-wrap items-center gap-1.5">
+                                                    {depCountry && (
                                                         <span
-                                                            key={a.id}
-                                                            className={`rounded-md border px-1.5 py-0.5 text-[11px] ${APP_BADGE_CLASS[a.status] || "border-border text-muted-foreground"}`}
+                                                            className="border-border bg-muted/40 text-muted-foreground inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px]"
+                                                            title={`出发地：${depCountry}`}
                                                         >
-                                                            {a.name || "未命名"}·{a.status_label}
+                                                            <CountryFlag place={depCountry} size="xs" />
+                                                            <span>{depCountry}</span>
                                                         </span>
-                                                    ))}
+                                                    )}
+                                                    {depCountry && countries.length > 0 && (
+                                                        <span className="text-muted-foreground text-[11px]">→</span>
+                                                    )}
+                                                    {countries.length > 0 && (
+                                                        <span
+                                                            className="border-border bg-card text-foreground inline-flex flex-wrap items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
+                                                            title={`目标国：${countries.join(" / ")}`}
+                                                        >
+                                                            {countries.map((c, idx) => (
+                                                                <span key={c} className="inline-flex items-center gap-1">
+                                                                    {idx > 0 && <span className="text-muted-foreground/60">/</span>}
+                                                                    <CountryFlag place={c} size="xs" />
+                                                                    <span>{c}</span>
+                                                                </span>
+                                                            ))}
+                                                        </span>
+                                                    )}
                                                 </div>
                                             )}
                                             <div className="flex flex-wrap gap-1">
@@ -411,7 +473,8 @@ export function OrdersPage() {
                                         </CardContent>
                                     </Card>
                                 </Link>
-                            ))}
+                                )
+                            })}
                         </div>
                     )}
 

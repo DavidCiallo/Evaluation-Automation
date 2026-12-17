@@ -91,19 +91,20 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
     const doSave = async () => {
         setBusy(true)
         try {
-            const newName = editName.trim()
-            if (newName !== (order.order_name || "")) {
-                await orderApi.updateCustomerRemark({ id: order.id, customer_remark: newName, auth })
+            const cleanedCustomers = editCustomers.filter((c) => (c.name || "").trim() || c.customer_id)
+            const derivedName = cleanedCustomers.map((c) => (c.name || "").trim()).filter(Boolean).join("、") || order.customer_name || ""
+            if (derivedName && derivedName !== (order.order_name || "")) {
+                await orderApi.updateCustomerRemark({ id: order.id, customer_remark: derivedName, auth })
             }
             await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
                 action: "edit-order-info",
                 payload: {
-                    order_name: newName,
+                    order_name: derivedName,
                     price: editPrice,
                     currency: editCurrency,
-                    customers: editCustomers.filter((c) => (c.name || "").trim() || c.customer_id),
+                    customers: cleanedCustomers,
                 },
                 auth,
             })
@@ -156,7 +157,7 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
                 <div className="rounded-lg border bg-muted/20 p-3">
                     <div className="mb-2.5 flex items-center gap-2">
                         <span className="min-w-0 truncate text-[15px] font-semibold">
-                            {src?.order_name || order.order_name || "未命名订单"}
+                            {customers.map((c) => (c.name || "").trim()).filter(Boolean).join("、") || order.customer_name || "未命名客户"}
                         </span>
                     </div>
 
@@ -226,15 +227,7 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
 
             {editing && (
                 <div className="space-y-3 rounded-md border bg-muted/30 p-3">
-                    <div className="grid grid-cols-2 gap-3">
-                        <div className="space-y-1">
-                            <Label>订单名称</Label>
-                            <Input
-                                value={editName}
-                                onChange={(e) => setEditName(e.target.value)}
-                                placeholder="如：张三日本旅游签证"
-                            />
-                        </div>
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>订单价格</Label>
                             <div className="flex">
@@ -1010,7 +1003,6 @@ export function StandardCardBadge({ order }: { order: any }) {
     const src = std.draft || std.confirmed
     if (!src) return null
     const parts: string[] = []
-    if (src.order_name) parts.push(src.order_name)
     if (src.price != null) parts.push(`${src.currency || "CNY"} ${src.price}`)
     if (src.customers && src.customers.length > 0) {
         parts.push(`${src.customers.length}位客户`)

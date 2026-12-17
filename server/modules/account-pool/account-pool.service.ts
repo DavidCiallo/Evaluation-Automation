@@ -57,12 +57,24 @@ async function nameLookup(orderId: string): Promise<(id: string) => string> {
     return (id) => byId.get(id) || id;
 }
 
+let mailboxCache: { at: number; byAddress: Map<string, { id: string; labels: string[] }> } | null = null;
+const MAILBOX_CACHE_TTL_MS = 5 * 60 * 1000;
+
+async function getMailboxIndex(): Promise<Map<string, { id: string; labels: string[] }>> {
+    if (mailboxCache && Date.now() - mailboxCache.at < MAILBOX_CACHE_TTL_MS) {
+        return mailboxCache.byAddress;
+    }
+    const boxes = await emailClient.listMailboxes();
+    const byAddress = new Map(boxes.map((b) => [b.address.toLowerCase(), { id: b.id, labels: b.labels }]));
+    mailboxCache = { at: Date.now(), byAddress };
+    return byAddress;
+}
+
 export async function attachMailboxLabels(rows: PoolAccountDTO[]): Promise<PoolAccountDTO[]> {
     const need = rows.filter((r) => r.email && !r.mailbox_id);
     if (need.length === 0) return rows;
     try {
-        const boxes = await emailClient.listMailboxes();
-        const byAddress = new Map(boxes.map((b) => [b.address.toLowerCase(), b]));
+        const byAddress = await getMailboxIndex();
         for (const r of need) {
             const box = byAddress.get(r.email.toLowerCase());
             if (!box) continue;
@@ -93,12 +105,20 @@ export async function findByEmail(email: string, excludeId?: string): Promise<Po
     );
 }
 
-export async function planAccounts(orderId: string): Promise<PoolAccountEntity[]> {
+export async function planAccounts(orderId: string, platform?: PoolPlatform): Promise<PoolAccountEntity[]> {
     await assertAllocatable(orderId);
     const existing = await listByOrder(orderId);
+    const order = await orderRepo.findOne({ id: orderId });
+    const customers = order ? effectiveCustomers(order) : [];
+    const defaultPlatform: PoolPlatform =
+        platform ||
+        (order?.visa_type === "fr" ? "fv" : order?.visa_type === "es" ? "bls" : "vfs");
 
-    const spare = existing.find((a) => (a.customer_ids || []).length === 0);
-    if (spare) return existing;
+    const spare = existing.find((a) => !a.archived && (a.customer_ids || []).length === 0 && (a.platforms || []).length === 0);
+    if (spare) {
+        await repo.update({ id: spare.id }, { platforms: [defaultPlatform], destination: spare.destination || customers[0]?.destination || "" });
+        return listByOrder(orderId);
+    }
 
     let mailbox: Awaited<ReturnType<typeof emailClient.pickFreeMailbox>> = null;
     try {
@@ -122,7 +142,9 @@ export async function planAccounts(orderId: string): Promise<PoolAccountEntity[]
         grant_end_time: null,
         password: "",
         customer_ids: [],
-        platforms: [],
+        platforms: [defaultPlatform],
+        departure: customers[0]?.departure || "",
+        destination: customers[0]?.destination || "",
         fv_numbers: {},
         tls_links: [],
         expected_place: "",
@@ -242,10 +264,26 @@ export async function assignCustomers(
     }
     if (accountId && !all.some((a) => a.id === accountId)) throw new Error("目标账号不属于本订单");
 
+    const target = all.find((a) => a.id === accountId);
+    const targetPlats = new Set(target?.platforms || []);
+    const targetDst = (target?.destination || "").trim();
+
     for (const acct of all) {
         const isTarget = acct.id === accountId;
-        const kept = (acct.customer_ids || []).filter((x) => !ids.has(x));
-        const next = isTarget ? [...kept, ...ids] : kept;
+        if (isTarget) {
+            const next = [...ids];
+            if (JSON.stringify(next) !== JSON.stringify(acct.customer_ids || [])) {
+                await repo.update({ id: acct.id }, { customer_ids: next, version: (acct.version || 1) + 1 });
+            }
+            continue;
+        }
+        // 只在同一平台 + 同一目的国（且未归档）的账号间互斥，不同平台（如 FV 与 TLS）或并行多国账号允许挂同一客户
+        if (acct.archived) continue;
+        const samePlatform = (acct.platforms || []).some((p) => targetPlats.has(p));
+        const sameDst = (acct.destination || "").trim() === targetDst;
+        if (!samePlatform || !sameDst) continue;
+
+        const next = (acct.customer_ids || []).filter((x) => !ids.has(x));
         if (JSON.stringify(next) !== JSON.stringify(acct.customer_ids || [])) {
             await repo.update({ id: acct.id }, { customer_ids: next, version: (acct.version || 1) + 1 });
         }

@@ -694,6 +694,33 @@ async function reschedule(): Promise<void> {
     }
 }
 
+const MAX_KEPT_JOBS = 1000;
+
+export async function pruneOldJobs(keep = MAX_KEPT_JOBS): Promise<number> {
+    try {
+        const rows = await jobRepo.find({}, { limit: 100000 });
+        if (rows.length <= keep) return 0;
+        const sorted = [...rows].sort((a, b) => (b.create_time || 0) - (a.create_time || 0));
+        const toDrop = sorted.slice(keep).filter((r) => r.status !== "running" && r.status !== "queued");
+        for (const r of toDrop) {
+            await jobRepo.hardDelete({ id: r.id });
+        }
+        if (toDrop.length > 0) {
+            console.log(`[Job] pruned ${toDrop.length} old jobs (kept latest ${keep})`);
+        }
+        return toDrop.length;
+    } catch (e) {
+        console.error("[Job] pruneOldJobs failed:", e);
+        return 0;
+    }
+}
+
+let pruneTimer: ReturnType<typeof setInterval> | null = null;
+
 export function startJobScheduler(): void {
     void reschedule();
+    if (!pruneTimer) {
+        setTimeout(() => void pruneOldJobs(MAX_KEPT_JOBS), 10_000);
+        pruneTimer = setInterval(() => void pruneOldJobs(MAX_KEPT_JOBS), 30 * 60_000);
+    }
 }

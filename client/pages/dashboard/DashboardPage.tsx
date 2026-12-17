@@ -294,7 +294,7 @@ export function DashboardPage() {
                         </Link>
                     </Button>
                     <Button variant="outline" asChild>
-                        <Link to="/orders">订单管理</Link>
+                        <Link to="/orders">客户进程</Link>
                     </Button>
                 </CardContent>
             </Card>

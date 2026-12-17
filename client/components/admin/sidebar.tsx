@@ -32,7 +32,7 @@ const mainNav: NavItem[] = [
   { title: "总览仪表盘", href: "/dashboard", icon: LayoutDashboard },
   { title: "客服工作台", href: "/workbench", icon: Headset, badge: "AI" },
   { title: "会话工单", href: "/cases", icon: Inbox },
-  { title: "订单管理", href: "/orders", icon: ClipboardList },
+  { title: "客户进程", href: "/orders", icon: ClipboardList },
   { title: "确认单管理", href: "/contracts", icon: FileCheck2 },
   { title: "表单管理", href: "/surveys", icon: FileSpreadsheet },
   { title: "自动化引擎", href: "/automation", icon: Zap },

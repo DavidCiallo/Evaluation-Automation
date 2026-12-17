@@ -58,6 +58,20 @@ export function effectiveCustomers(order: { data?: Record<string, any> }): Order
     return std.draft?.customers || std.confirmed?.customers || [];
 }
 
+/** 统一以客户姓名作为订单显示名称（取消冗余的订单标题） */
+export function orderDisplayTitle(order: {
+    data?: Record<string, any>;
+    customer_name?: string | null;
+    customer_remark?: string | null;
+    order_name?: string | null;
+}): string {
+    const names = effectiveCustomers(order)
+        .map((c) => String(c.name || "").trim())
+        .filter(Boolean);
+    if (names.length > 0) return names.join("、");
+    return String(order.customer_name || order.customer_remark || order.order_name || "未命名订单").trim();
+}
+
 
 export interface FormAssignment {
     id: string;
@@ -98,16 +112,35 @@ export interface OrderMaterialItem {
     id: string;
     name: string;
     status: OrderMaterialStatus;
+    /** 通用材料（换国保留）vs 国家专属材料（换国提示更新） */
+    scope?: "common" | "country";
+    /** 国家专属材料当前对应的国家名，如 法国 / 西班牙 */
+    country?: string;
     file_url?: string;
     file_name?: string;
     note?: string;
     updated_at?: number;
 }
 
+export type CountryTrackStatus = "primary" | "parallel" | "committed" | "archived";
+
+export interface CountryTrack {
+    id: string;
+    country: string;
+    visa_type: string;
+    platforms: string[];
+    status: CountryTrackStatus;
+    created_time: number;
+    updated_time?: number;
+    note?: string;
+}
+
 export interface StandardPluginData {
     draft?: OrderInfoDraft | null;
     confirmed?: OrderInfoConfirmed | null;
     forms?: FormAssignment[];
+    /** 多国并行刷位 / 转签轨道 */
+    country_tracks?: CountryTrack[];
     stageWaivers?: Partial<Record<OrderStageId, StageWaiver>>;
     /** 每个阶段的自由备注：给客服看，也作为 AI 生成的上下文 */
     stageNotes?: Partial<Record<OrderStageId, string>>;

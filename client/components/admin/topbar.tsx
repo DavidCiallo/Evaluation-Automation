@@ -10,7 +10,7 @@ import { UserMenu } from "@/client/components/admin/user-menu"
 const titleMap: Record<string, string> = {
   "/dashboard": "总览仪表盘",
   "/workbench": "客服工作台",
-  "/orders": "订单管理",
+  "/orders": "客户进程",
   "/surveys": "表单管理",
   "/automation": "自动化引擎",
   "/contracts": "确认单管理",

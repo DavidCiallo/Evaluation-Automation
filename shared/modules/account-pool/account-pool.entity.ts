@@ -144,6 +144,9 @@ export interface PoolAccountEntity {
     platforms: PoolPlatform[];
     departure?: string;
     destination?: string;
+    /** 归档/停用标记（如转签后旧国账号、并行刷位未采用的备选国账号），不参与阶段校验 */
+    archived?: boolean;
+    archived_reason?: string | null;
     fv_numbers: Record<string, string>;
     tls_links: string[];
     expected_place: string;
@@ -174,6 +177,10 @@ export interface PoolAccountDTO {
     label: string;
     platforms: PoolPlatform[];
     platforms_label: string;
+    departure?: string;
+    destination?: string;
+    archived?: boolean;
+    archived_reason?: string | null;
     email: string;
     mailbox_id: string | null;
     mailbox_labels: string[];
@@ -222,6 +229,10 @@ export function toPoolAccountDTO(e: PoolAccountEntity, withSecret = false, custo
         label: e.label || "",
         platforms,
         platforms_label: platforms.map((p) => platformLabel(p)).join(" + "),
+        departure: e.departure || "",
+        destination: e.destination || "",
+        archived: !!e.archived,
+        archived_reason: e.archived_reason ?? null,
         email: e.email || "",
         mailbox_id: e.mailbox_id ?? null,
         mailbox_labels: e.mailbox_labels || [],

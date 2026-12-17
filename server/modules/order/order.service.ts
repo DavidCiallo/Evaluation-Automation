@@ -68,15 +68,15 @@ export async function findOrders(opts: {
     if (opts.status === "cancelled") all = all.filter((o) => !!o.cancelled_at);
     else if (opts.status !== "all") all = all.filter((o) => !o.cancelled_at);
 
-    // 阶段要在分页之前筛，否则只能筛到当前这一页；没有这个条件时不额外算阶段
+    // 阶段要在分页之前筛，否则只能筛到当前这一页；使用批量评估避免 N+1 查库
     if (opts.stages && opts.stages.length > 0) {
         const want = new Set(opts.stages);
-        const kept: OrderEntity[] = [];
-        for (const o of all) {
-            const ev = await computeStages(o);
-            if (ev.current && want.has(ev.current)) kept.push(o);
-        }
-        all = kept;
+        const { evaluateOrderStagesBatch } = await import("./stage.service");
+        const stageMap = await evaluateOrderStagesBatch(all);
+        all = all.filter((o) => {
+            const ev = stageMap.get(o.id);
+            return !!ev?.current && want.has(ev.current);
+        });
     }
 
     const visa_type_counts: Record<string, number> = {};
@@ -696,18 +696,20 @@ export async function toDTO(order: OrderEntity): Promise<OrderDTO> {
 }
 
 export async function toDTOs(orders: OrderEntity[], withStages = false): Promise<OrderDTO[]> {
-    const nameMap = await resolveAgentNames(orders.flatMap((o) => o.agent_ids || []));
-    const sumMap = await resolveApplicantsSummaries(orders);
-    const detailMap = await resolveApplicantsDetail(orders);
-    const stageMap = new Map<string, Awaited<ReturnType<typeof computeStages>>>();
+    const [nameMap, sumMap] = await Promise.all([
+        resolveAgentNames(orders.flatMap((o) => o.agent_ids || [])),
+        resolveApplicantsSummaries(orders),
+    ]);
+    let stageMap = new Map<string, Awaited<ReturnType<typeof computeStages>>>();
     if (withStages) {
-        for (const o of orders) stageMap.set(o.id, await computeStages(o));
+        const { evaluateOrderStagesBatch } = await import("./stage.service");
+        stageMap = await evaluateOrderStagesBatch(orders);
     }
     return orders.map(
         (o) => new OrderDTO(o, {
             agent_names: (o.agent_ids || []).map((id) => nameMap.get(id) || id),
             applicants_summary: sumMap.get(o.id) || [],
-            applicants_detail: detailMap.get(o.id) || [],
+            applicants_detail: [],
             stages: stageMap.get(o.id)?.stages,
             current_stage: stageMap.get(o.id)?.current ?? null,
             stages_done: stageMap.get(o.id)?.all_done ?? false,

@@ -740,6 +740,346 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const evaluation = await evaluateOrderStages(order);
             return { evaluation };
         },
+
+        /** 并行加刷：保留原国家账号继续排号，新增一个目标国轨道与对应平台账号 */
+        "add-parallel-country": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
+            const country = String(payload?.country || "").trim();
+            if (!country) throw "请选择要加刷的目标国家";
+            const note = String(payload?.note || "").trim();
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = std.draft?.customers || std.confirmed?.customers || [];
+            const now = Date.now();
+
+            const countryDefaults = (c: string): { visa_type: string; platforms: ("fv" | "tls" | "vfs" | "bls" | "es")[] } => {
+                if (c === "法国") return { visa_type: "fr", platforms: ["fv", "tls"] };
+                if (c === "西班牙") return { visa_type: "es", platforms: ["bls"] };
+                if (["德国", "瑞士", "英国"].includes(c)) return { visa_type: "schengen", platforms: ["tls"] };
+                return { visa_type: "schengen", platforms: ["vfs"] };
+            };
+
+            const existingTracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
+            if (existingTracks.length === 0) {
+                const curCountry = customers[0]?.destination || (order.visa_type === "fr" ? "法国" : order.visa_type === "es" ? "西班牙" : "申根");
+                const curDef = countryDefaults(curCountry);
+                existingTracks.push({
+                    id: nanoid(6),
+                    country: curCountry,
+                    visa_type: order.visa_type || curDef.visa_type,
+                    platforms: curDef.platforms,
+                    status: "primary",
+                    created_time: order.create_time || now,
+                });
+            }
+
+            const def = countryDefaults(country);
+            const platforms = Array.isArray(payload?.platforms) && payload.platforms.length > 0 ? payload.platforms : def.platforms;
+            const visaType = String(payload?.visa_type || def.visa_type);
+
+            const dup = existingTracks.find((t) => t.country === country && t.status !== "archived");
+            if (dup) throw `「${country}」已在当前并行刷位列表中`;
+
+            existingTracks.push({
+                id: nanoid(6),
+                country,
+                visa_type: visaType,
+                platforms,
+                status: "parallel",
+                created_time: now,
+                note: note || undefined,
+            });
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, { country_tracks: existingTracks });
+
+            // 自动为新国家创建对应平台的办签账号（不关闭/不归档原国家账号）
+            const createdAccounts: any[] = [];
+            if (payload?.create_account !== false) {
+                const Repository = (await import("../../../../lib/repository")).default;
+                const accountRepo = Repository.instance<any>("AccountPool");
+                const existingAccounts = await accountRepo.find({ order_id: order.id }, { limit: 200 });
+                let seq = existingAccounts.length;
+                const dep = customers[0]?.departure || "";
+                const customerIds = customers.map((c) => c.id);
+                for (const plat of platforms) {
+                    seq += 1;
+                    const row = {
+                        id: nanoid(8),
+                        create_time: now,
+                        update_time: null,
+                        delete_time: null,
+                        order_id: order.id,
+                        seq,
+                        label: `${country} ${String(plat).toUpperCase()}`,
+                        email: "",
+                        mailbox_id: null,
+                        mailbox_labels: [],
+                        grant_end_time: null,
+                        password: "",
+                        customer_ids: customerIds,
+                        platforms: [plat],
+                        departure: dep,
+                        destination: country,
+                        archived: false,
+                        archived_reason: null,
+                        fv_numbers: {},
+                        tls_links: [],
+                        expected_place: "",
+                        actual_place: "",
+                        vouchers: [],
+                        appointment_vouchers: [],
+                        visa_status: "pending",
+                        remark: note ? `并行加刷：${note}` : "并行加刷账号",
+                        error: null,
+                        task_id: null,
+                        registered_time: null,
+                        version: 1,
+                    };
+                    await accountRepo.insert(row);
+                    createdAccounts.push(row);
+                }
+            }
+
+            await ctx.appendRemark(
+                `【并行加刷】新增 ${country}（${platforms.map((p: string) => p.toUpperCase()).join("+")}）并行刷位，保留原国家继续排号${note ? `；备注：${note}` : ""}`,
+                "manual",
+            );
+            return { country_tracks: existingTracks, created_accounts: createdAccounts.length };
+        },
+
+        /** 彻底转签：归档旧国家账号，切换主签证类型/目的地/表单国家覆盖值，并新建目标国账号 */
+        "switch-country": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
+            const country = String(payload?.country || "").trim();
+            if (!country) throw "请选择目标国家";
+            const note = String(payload?.note || "").trim();
+            const revokeConfirmation = Boolean(payload?.revoke_confirmation);
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = std.draft?.customers || std.confirmed?.customers || [];
+            const now = Date.now();
+            const oldCountry = customers[0]?.destination || (order.visa_type === "fr" ? "法国" : order.visa_type === "es" ? "西班牙" : "");
+
+            const countryDefaults = (c: string): { visa_type: string; platforms: ("fv" | "tls" | "vfs" | "bls" | "es")[] } => {
+                if (c === "法国") return { visa_type: "fr", platforms: ["fv", "tls"] };
+                if (c === "西班牙") return { visa_type: "es", platforms: ["bls"] };
+                if (["德国", "瑞士", "英国"].includes(c)) return { visa_type: "schengen", platforms: ["tls"] };
+                return { visa_type: "schengen", platforms: ["vfs"] };
+            };
+
+            const def = countryDefaults(country);
+            const platforms = Array.isArray(payload?.platforms) && payload.platforms.length > 0 ? payload.platforms : def.platforms;
+            const visaType = String(payload?.visa_type || def.visa_type);
+
+            // 1. 归档旧国账号（保留历史数据，不再参与阶段校验）
+            const Repository = (await import("../../../../lib/repository")).default;
+            const accountRepo = Repository.instance<any>("AccountPool");
+            const allAccounts = await accountRepo.find({ order_id: order.id }, { limit: 200 });
+            let archivedCount = 0;
+            for (const a of allAccounts) {
+                if (!a.archived && (a.destination || "").trim() !== country) {
+                    await accountRepo.update({ id: a.id }, { archived: true, archived_reason: `转签至 ${country}`, update_time: now });
+                    archivedCount++;
+                }
+            }
+
+            // 2. 更新轨道：旧轨道全部归档，新国家设为 primary
+            const prevTracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
+            if (prevTracks.length === 0 && oldCountry) {
+                const od = countryDefaults(oldCountry);
+                prevTracks.push({
+                    id: nanoid(6),
+                    country: oldCountry,
+                    visa_type: order.visa_type || od.visa_type,
+                    platforms: od.platforms,
+                    status: "archived",
+                    created_time: order.create_time || now,
+                    updated_time: now,
+                    note: `已转签至 ${country}`,
+                });
+            }
+            const nextTracks = prevTracks.map((t) =>
+                t.country === country
+                    ? { ...t, status: "primary" as const, updated_time: now, note: note || t.note }
+                    : { ...t, status: "archived" as const, updated_time: now },
+            );
+            if (!nextTracks.some((t) => t.country === country)) {
+                nextTracks.push({
+                    id: nanoid(6),
+                    country,
+                    visa_type: visaType,
+                    platforms,
+                    status: "primary",
+                    created_time: now,
+                    note: note || undefined,
+                });
+            }
+
+            // 3. 更新客户目的地与订单 visa_type
+            const nextCustomers = customers.map((c) => ({ ...c, destination: country }));
+            const nextDraft = std.draft ? { ...std.draft, customers: nextCustomers } : std.draft;
+            const nextConfirmed = std.confirmed ? { ...std.confirmed, customers: nextCustomers } : std.confirmed;
+
+            // 4. 自动覆盖表单中的「申请国家」原始字段（复用 95% 通用信息）
+            const nextForms = (std.forms || []).map((f) => {
+                if (!f.extraction) return f;
+                const fo = { ...(f.extraction.field_overrides || {}) };
+                fo["您需要办哪个国家的签证"] = { from: oldCountry || "原国家", to: country };
+                return {
+                    ...f,
+                    extraction: { ...f.extraction, overridden: true, field_overrides: fo },
+                };
+            });
+
+            // 5. 标记国家专属材料需要更新（通用材料保持 ready 复用）
+            const nextMaterials: Record<string, any[]> = {};
+            for (const [cid, items] of Object.entries(std.materials_by_customer || {})) {
+                nextMaterials[cid] = (items || []).map((it: any) => {
+                    const isCountrySpecific =
+                        it.scope === "country" || /(申请表|行程单|预约信|确认信|机票|酒店|解释信)/.test(String(it.name || ""));
+                    if (isCountrySpecific && it.country !== country) {
+                        return {
+                            ...it,
+                            scope: "country",
+                            status: it.status === "ready" ? "preparing" : it.status,
+                            note: `已转签 ${country}，请更新为 ${country} 版本`,
+                            updated_at: now,
+                        };
+                    }
+                    return { ...it, scope: it.scope || "common" };
+                });
+            }
+
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                country_tracks: nextTracks,
+                draft: nextDraft,
+                confirmed: nextConfirmed,
+                forms: nextForms,
+                ...(Object.keys(nextMaterials).length > 0 ? { materials_by_customer: nextMaterials } : {}),
+            });
+
+            const orderRepo = Repository.instance<any>("Order");
+            await orderRepo.update({ id: order.id }, { visa_type: visaType, update_time: now });
+
+            // 6. 可选：撤销旧确认单
+            if (revokeConfirmation) {
+                const confRepo = Repository.instance<any>("Confirmation");
+                const confs = await confRepo.find({ order_id: order.id }, { limit: 100 });
+                for (const cf of confs) {
+                    if (cf.status !== "revoked") {
+                        await confRepo.update({ id: cf.id }, { status: "revoked", update_time: now });
+                    }
+                }
+            }
+
+            // 7. 若新国家还没有活跃账号，自动创建待分配账号
+            const hasTargetAcct = allAccounts.some((a: any) => !a.archived && (a.destination || "").trim() === country);
+            if (!hasTargetAcct && payload?.create_account !== false) {
+                let seq = allAccounts.length;
+                const dep = nextCustomers[0]?.departure || "";
+                const customerIds = nextCustomers.map((c) => c.id);
+                for (const plat of platforms) {
+                    seq += 1;
+                    await accountRepo.insert({
+                        id: nanoid(8),
+                        create_time: now,
+                        update_time: null,
+                        delete_time: null,
+                        order_id: order.id,
+                        seq,
+                        label: `${country} ${String(plat).toUpperCase()}`,
+                        email: "",
+                        mailbox_id: null,
+                        mailbox_labels: [],
+                        grant_end_time: null,
+                        password: "",
+                        customer_ids: customerIds,
+                        platforms: [plat],
+                        departure: dep,
+                        destination: country,
+                        archived: false,
+                        archived_reason: null,
+                        fv_numbers: {},
+                        tls_links: [],
+                        expected_place: "",
+                        actual_place: "",
+                        vouchers: [],
+                        appointment_vouchers: [],
+                        visa_status: "pending",
+                        remark: note ? `转签新建：${note}` : `转签至 ${country}`,
+                        error: null,
+                        task_id: null,
+                        registered_time: null,
+                        version: 1,
+                    });
+                }
+            }
+
+            await ctx.appendRemark(
+                `【转签换国】${oldCountry || "原国家"} → ${country}（已归档旧账号 ${archivedCount} 个${revokeConfirmation ? "，已作废旧确认单" : ""}）${note ? `；原因：${note}` : ""}`,
+                "manual",
+            );
+            return { country_tracks: nextTracks, archived_accounts: archivedCount };
+        },
+
+        /** 竞速收口：锁定最终递签国家，将其余备选国家与账号自动归档 */
+        "commit-country": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
+            const country = String(payload?.country || "").trim();
+            if (!country) throw "请选择要锁定的国家";
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = std.draft?.customers || std.confirmed?.customers || [];
+            const now = Date.now();
+            const oldCountry = customers[0]?.destination || "";
+
+            const tracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
+            const target = tracks.find((t) => t.country === country);
+            const visaType = target?.visa_type || (country === "法国" ? "fr" : country === "西班牙" ? "es" : "schengen");
+            const nextTracks = tracks.map((t) =>
+                t.country === country
+                    ? { ...t, status: "committed" as const, updated_time: now }
+                    : { ...t, status: "archived" as const, updated_time: now },
+            );
+            if (!target) {
+                nextTracks.push({
+                    id: nanoid(6),
+                    country,
+                    visa_type: visaType,
+                    platforms: country === "法国" ? ["fv", "tls"] : country === "西班牙" ? ["bls"] : ["vfs"],
+                    status: "committed",
+                    created_time: now,
+                });
+            }
+
+            const Repository = (await import("../../../../lib/repository")).default;
+            const accountRepo = Repository.instance<any>("AccountPool");
+            const allAccounts = await accountRepo.find({ order_id: order.id }, { limit: 200 });
+            let archivedCount = 0;
+            for (const a of allAccounts) {
+                const dest = (a.destination || "").trim();
+                const isTarget = dest === country || (!dest && country === "法国" && (a.platforms || []).some((p: string) => p === "fv" || p === "tls"));
+                if (!a.archived && !isTarget) {
+                    await accountRepo.update({ id: a.id }, { archived: true, archived_reason: `已锁定 ${country} 递签`, update_time: now });
+                    archivedCount++;
+                }
+            }
+
+            const nextCustomers = customers.map((c) => ({ ...c, destination: country }));
+            const nextDraft = std.draft ? { ...std.draft, customers: nextCustomers } : std.draft;
+            const nextConfirmed = std.confirmed ? { ...std.confirmed, customers: nextCustomers } : std.confirmed;
+            const nextForms = (std.forms || []).map((f) => {
+                if (!f.extraction || oldCountry === country) return f;
+                const fo = { ...(f.extraction.field_overrides || {}) };
+                fo["您需要办哪个国家的签证"] = { from: oldCountry || "原国家", to: country };
+                return { ...f, extraction: { ...f.extraction, overridden: true, field_overrides: fo } };
+            });
+
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                country_tracks: nextTracks,
+                draft: nextDraft,
+                confirmed: nextConfirmed,
+                forms: nextForms,
+            });
+            const orderRepo = Repository.instance<any>("Order");
+            await orderRepo.update({ id: order.id }, { visa_type: visaType, update_time: now });
+
+            await ctx.appendRemark(`【锁定递签国】确定办理 ${country}，其余备选路线及 ${archivedCount} 个备选账号已归档`, "manual");
+            return { country_tracks: nextTracks, archived_accounts: archivedCount };
+        },
     },
 
     actionGates: {
@@ -764,6 +1104,9 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "unwaive-stage": {},
         "eval-stages": {},
         "generate-draft": {},
+        "add-parallel-country": {},
+        "switch-country": {},
+        "commit-country": {},
     },
 
     onMessage: async (order: OrderEntity, msg: ConversationEntity): Promise<PluginMessageResult | void> => {

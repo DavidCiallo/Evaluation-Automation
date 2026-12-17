@@ -24,7 +24,7 @@ import type { FormAssignment } from "../../../shared/modules/order/plugins/stand
 import { ensureClientPluginsRegistered } from "./plugins/index"
 import { getEnabledClientOrderPlugins } from "./plugin-registry"
 import { FormDetailCard } from "./FormDetailCard"
-import { STANDARD_PLUGIN_ID } from "../../../shared/modules/order/plugins/standard.manifest"
+import { STANDARD_PLUGIN_ID, orderDisplayTitle } from "../../../shared/modules/order/plugins/standard.manifest"
 import { VISA_TYPES } from "../../../shared/modules/order/visa"
 import { OrderInfoCard, FormCollectionCard } from "./plugins/standard/DetailSection"
 import { OrderStageBar, fmtStamp } from "./StageBar"
@@ -33,6 +33,7 @@ import { AccountPoolCard } from "./AccountPoolCard"
 import { AppointmentCard } from "./AppointmentCard"
 import { VisaStatusCard } from "./VisaStatusCard"
 import { MaterialsCard } from "./MaterialsCard"
+import { CountryTracksCard } from "./CountryTracksCard"
 
 ensureClientPluginsRegistered()
 
@@ -365,7 +366,7 @@ export function OrderDetailPage() {
                 </Button>
                 <div className="flex-1">
                     <h2 className="text-xl font-semibold">
-                        {order.order_name || order.customer_remark || order.customer_name || "未命名订单"}
+                        {orderDisplayTitle(order)}
                     </h2>
                     <p className="text-muted-foreground text-xs">
                         #{order.id.slice(0, 8)} · v{order.version}
@@ -516,8 +517,11 @@ export function OrderDetailPage() {
                 <ConfirmationCard orderId={order.id} />
                 <StageNote order={order} stage="info_confirmation" auth={auth} reload={load} />
 
+                <CountryTracksCard order={order} auth={auth} reload={load} />
+
                 <AccountPoolCard
                     orderId={order.id}
+                    orderVersion={order.version}
                     order={order}
                     customers={(order.applicants_detail || []).map((a) => ({
                         id: a.id,

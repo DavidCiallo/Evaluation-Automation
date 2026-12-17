@@ -116,11 +116,12 @@ async function evalRequirement(
         }
 
         case "accounts_allocated": {
+            const activeAccounts = accounts.filter((a) => !a.archived);
             if (customers.length === 0) return done(false, "尚无客户名单，先确认客户");
-            if (accounts.length === 0) return done(false, "尚未建立办签账号");
+            if (activeAccounts.length === 0) return done(false, "尚未建立办签账号");
 
             const byCustomer = new Map<string, PoolAccountEntity>();
-            for (const a of accounts) {
+            for (const a of activeAccounts) {
                 for (const cid of a.customer_ids || []) {
                     if (!byCustomer.has(cid)) byCustomer.set(cid, a);
                 }
@@ -141,12 +142,37 @@ async function evalRequirement(
         }
 
         case "accounts_registered": {
-            if (accounts.length === 0) return done(false, "尚未建立办签账号");
+            const activeAccounts = accounts.filter((a) => !a.archived);
+            if (activeAccounts.length === 0) return done(false, "尚未建立办签账号");
 
-            const missing = accounts.filter((a) => !a.email || !a.password);
             const names = new Map((customers || []).map((c) => [c.id, c.name || "未命名"]));
-            const gaps = accounts.flatMap((a) => outputGaps(a as any, (id) => names.get(id) || id));
-            const unfinished = accounts.filter((a) => !isRegistrationDone(a as any));
+            // 检测是否存在多国并行轨道：若同一客户已有一条完整注册好的国家线，加刷第二国时不把主进度倒退回注册填表
+            const dests = new Set(activeAccounts.map((a) => (a.destination || "").trim() || (a.platforms || []).join(",")));
+            const isParallel = dests.size > 1 && (stdData(order).country_tracks || []).filter((t) => t.status === "primary" || t.status === "parallel").length > 1;
+
+            if (isParallel && customers.length > 0) {
+                const readyCustomers = customers.filter((c) => {
+                    const cAccts = activeAccounts.filter((a) => (a.customer_ids || []).includes(c.id));
+                    if (cAccts.length === 0) return false;
+                    // 按目的国分组：只要至少有一个国家下的所有账号都已注册完成，就算该客户已可进入预约
+                    const byDest = new Map<string, PoolAccountEntity[]>();
+                    for (const a of cAccts) {
+                        const key = (a.destination || "").trim() || (a.platforms || []).join(",");
+                        const arr = byDest.get(key) || [];
+                        arr.push(a);
+                        byDest.set(key, arr);
+                    }
+                    for (const group of byDest.values()) {
+                        if (group.every((a) => isRegistrationDone(a as any))) return true;
+                    }
+                    return false;
+                });
+                if (readyCustomers.length === customers.length) return done(true);
+            }
+
+            const missing = activeAccounts.filter((a) => !a.email || !a.password);
+            const gaps = activeAccounts.flatMap((a) => outputGaps(a as any, (id) => names.get(id) || id));
+            const unfinished = activeAccounts.filter((a) => !isRegistrationDone(a as any));
 
             if (unfinished.length === 0) return done(true);
 
@@ -162,14 +188,31 @@ async function evalRequirement(
         }
 
         case "appointments_booked": {
-            if (accounts.length === 0) return done(false, "尚未建立办签账号");
-            const centerAccounts = accounts.filter((a) =>
+            const activeAccounts = accounts.filter((a) => !a.archived);
+            if (activeAccounts.length === 0) return done(false, "尚未建立办签账号");
+            const centerAccounts = activeAccounts.filter((a) =>
                 (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
             );
-            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
+            const target = centerAccounts.length > 0 ? centerAccounts : activeAccounts;
+
+            // 多国并行竞速模式（First-Hit-Wins）：按客户判断，每位客户只要任一签证中心账号约到位置即达标
+            if (customers.length > 0) {
+                const bookedCustomers = customers.filter((c) =>
+                    target.some((a) => (a.customer_ids || []).includes(c.id) && String(a.actual_place || "").trim()),
+                );
+                if (bookedCustomers.length === customers.length) return done(true);
+            }
 
             const booked = target.filter((a) => String(a.actual_place || "").trim());
             if (booked.length === target.length) return done(true);
+
+            const parallelTracks = (stdData(order).country_tracks || []).filter(
+                (t) => t.status === "primary" || t.status === "parallel",
+            );
+            if (parallelTracks.length > 1) {
+                const labels = parallelTracks.map((t) => t.country).join(" / ");
+                return done(false, `多国并行刷位中（${labels}），任一国出号即自动推进`);
+            }
 
             const pending = target.filter((a) => !String(a.actual_place || "").trim());
             const asked = pending.filter((a) => String(a.expected_place || "").trim()).length;
@@ -206,11 +249,15 @@ async function evalRequirement(
         }
 
         case "visa_status_ready": {
-            if (accounts.length === 0) return done(false, "尚未建立办签账号");
-            const centerAccounts = accounts.filter((a) =>
+            const activeAccounts = accounts.filter((a) => !a.archived);
+            if (activeAccounts.length === 0) return done(false, "尚未建立办签账号");
+            const centerAccounts = activeAccounts.filter((a) =>
                 (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
             );
-            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
+            const pool = centerAccounts.length > 0 ? centerAccounts : activeAccounts;
+            // 多国并行时，只追踪实际已约到位置的递签账号，避免备选国未约号卡住签证状态
+            const bookedOnly = pool.filter((a) => String(a.actual_place || "").trim());
+            const target = bookedOnly.length > 0 ? bookedOnly : pool;
             const ready = target.filter((a) => isVisaStatusReady(a.visa_status));
             if (ready.length === target.length) return done(true);
             const pending = target.filter((a) => !isVisaStatusReady(a.visa_status));
@@ -221,12 +268,15 @@ async function evalRequirement(
         }
 
         case "applications_finished": {
+            const activeAccounts = accounts.filter((a) => !a.archived);
             if (customers.length === 0) return done(false, "尚无客户名单");
-            if (accounts.length === 0) return done(false, "尚未建立办签账号");
-            const centerAccounts = accounts.filter((a) =>
+            if (activeAccounts.length === 0) return done(false, "尚未建立办签账号");
+            const centerAccounts = activeAccounts.filter((a) =>
                 (a.platforms || []).some((p) => p === "tls" || p === "vfs" || p === "bls" || p === "es"),
             );
-            const target = centerAccounts.length > 0 ? centerAccounts : accounts;
+            const pool = centerAccounts.length > 0 ? centerAccounts : activeAccounts;
+            const bookedOnly = pool.filter((a) => String(a.actual_place || "").trim());
+            const target = bookedOnly.length > 0 ? bookedOnly : pool;
             const finished = target.filter((a) => a.visa_status === "completed");
             if (finished.length === target.length) return done(true);
             return done(false, `已取回 ${finished.length}/${target.length} 个账号`);
@@ -284,10 +334,13 @@ function deriveStageTimes(
 }
 
 
-export async function evaluateOrderStages(order: OrderEntity): Promise<OrderStageEvaluation> {
-    const accounts = await accountPoolRepo.find({ order_id: order.id });
+export async function evaluateOrderStages(
+    order: OrderEntity,
+    preloaded?: { accounts?: PoolAccountEntity[]; confirmations?: ConfirmationEntity[] },
+): Promise<OrderStageEvaluation> {
+    const accounts = preloaded?.accounts ?? (await accountPoolRepo.find({ order_id: order.id }));
     const waivers = getStageWaivers(order);
-    const confs = await confirmationRepo.find({ order_id: order.id });
+    const confs = preloaded?.confirmations ?? (await confirmationRepo.find({ order_id: order.id }));
     const stageTimes = deriveStageTimes(order, accounts, confs, waivers);
     const clockEnd = order.cancelled_at ?? Date.now();
 
@@ -390,6 +443,40 @@ export async function checkActionGate(
         }
     }
     return null;
+}
+
+export async function evaluateOrderStagesBatch(orders: OrderEntity[]): Promise<Map<string, OrderStageEvaluation>> {
+    const out = new Map<string, OrderStageEvaluation>();
+    if (orders.length === 0) return out;
+    const ids = new Set(orders.map((o) => o.id));
+    const [allAccounts, allConfs] = await Promise.all([
+        accountPoolRepo.find({}, { limit: 5000 }),
+        confirmationRepo.find({}, { limit: 5000 }),
+    ]);
+    const acctsByOrder = new Map<string, PoolAccountEntity[]>();
+    for (const a of allAccounts) {
+        if (!ids.has(a.order_id)) continue;
+        const arr = acctsByOrder.get(a.order_id) || [];
+        arr.push(a);
+        acctsByOrder.set(a.order_id, arr);
+    }
+    const confsByOrder = new Map<string, ConfirmationEntity[]>();
+    for (const c of allConfs) {
+        if (!ids.has(c.order_id)) continue;
+        const arr = confsByOrder.get(c.order_id) || [];
+        arr.push(c);
+        confsByOrder.set(c.order_id, arr);
+    }
+    for (const o of orders) {
+        out.set(
+            o.id,
+            await evaluateOrderStages(o, {
+                accounts: acctsByOrder.get(o.id) || [],
+                confirmations: confsByOrder.get(o.id) || [],
+            }),
+        );
+    }
+    return out;
 }
 
 export function isOrderComplete(evaluation: OrderStageEvaluation): boolean {
