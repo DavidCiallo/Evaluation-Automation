@@ -148,6 +148,37 @@ export function classifyVisaEmailByRules(input: {
     if (IGNORE_SENDER_PATTERNS.some((re) => re.test(from))) return { kind: "ignore" };
     if (IGNORE_SUBJECT_PATTERNS.some((re) => re.test(subject))) return { kind: "ignore" };
 
+    // 0. 快递已签收 / 护照已领取（需匹配快递或签证投递上下文）
+    const hasDeliveryContext =
+        /\b(ups|dhl|fedex|royal\s*mail|ems|dx|courier|parcel|shipment|delivery|tracking|passport|tlscontact|vfs|visa|blsspain|blsitaly)\b/i.test(
+            `${from}\n${combined}`,
+        ) || /快递|顺丰|护照|签证|签收|包裹|快件|领馆|签证中心/.test(`${from}\n${combined}`);
+
+    if (
+        hasDeliveryContext &&
+        (/has been delivered/i.test(combined) ||
+            /parcel.*delivered/i.test(combined) ||
+            /successfully delivered/i.test(combined) ||
+            /signed for/i.test(combined) ||
+            /已签收/.test(combined) ||
+            /passport has been collected/i.test(combined) ||
+            /已领取护照/.test(combined))
+    ) {
+        const { courier, tracking_no } = extractCourierInfo(combined);
+        const detail = [courier, tracking_no].filter(Boolean).join(" ");
+        return {
+            kind: "status",
+            status: "completed",
+            summary: /passport has been collected|已领取护照/i.test(combined)
+                ? "护照已领取"
+                : detail
+                  ? `护照快递已签收（${detail}）`
+                  : "护照快递已签收",
+            courier,
+            tracking_no,
+        };
+    }
+
     // 1. 移交大使馆
     if (
         /transferred to the (consular authority|embassy|consulate)/i.test(subject) ||
@@ -331,6 +362,65 @@ function matchAccountsForEmail(
         for (const a of byFv.get(ref) || []) matched.set(a.id, a);
     }
     return [...matched.values()];
+}
+
+export async function applyVisaStatusUpdate(
+    accountId: string,
+    update: {
+        status: VisaProgressStatus;
+        source: "email" | "manual";
+        summary?: string;
+        email_id?: string | null;
+        email_from?: string | null;
+        email_subject?: string | null;
+        courier?: string;
+        tracking_no?: string;
+        matched_by?: "rule" | "llm" | "manual";
+    },
+): Promise<{ updated: boolean; reason?: string }> {
+    const acct = await accountRepo.findOne({ id: accountId });
+    if (!acct) return { updated: false, reason: "账号不存在" };
+
+    const curStatus: VisaProgressStatus = acct.visa_status || "pending";
+    if (visaProgressRank(update.status) <= visaProgressRank(curStatus)) {
+        return { updated: false, reason: `当前状态「${visaProgressLabel(curStatus)}」已不低于「${visaProgressLabel(update.status)}」` };
+    }
+
+    const now = Date.now();
+    const event: VisaStatusEvent = {
+        id: nanoid(8),
+        status: update.status,
+        time: now,
+        source: update.source,
+        email_id: update.email_id ?? null,
+        email_from: update.email_from ?? null,
+        email_subject: update.email_subject ?? null,
+        summary: update.summary || visaProgressLabel(update.status),
+        courier: update.courier || null,
+        tracking_no: update.tracking_no || null,
+        matched_by: update.matched_by || (update.source === "manual" ? "manual" : "rule"),
+    };
+    const events = [...(acct.visa_events || []), event].sort((a, b) => a.time - b.time);
+
+    const patch: Partial<PoolAccountEntity> = {
+        visa_status: update.status,
+        visa_status_time: now,
+        visa_events: events,
+        version: (acct.version || 1) + 1,
+    };
+    if (update.courier) patch.visa_courier = update.courier;
+    if (update.tracking_no) patch.visa_tracking_no = update.tracking_no;
+
+    await accountRepo.update({ id: accountId }, patch);
+
+    const extra = [update.courier, update.tracking_no].filter(Boolean).join(" ");
+    await appendRemark(
+        acct.order_id,
+        `【签证状态】${acct.label || `账号 ${acct.seq}`}（${acct.email || "未填邮箱"}）→ ${visaProgressLabel(update.status)}${extra ? `（${extra}）` : ""}`,
+        "auto",
+    ).catch(() => {});
+
+    return { updated: true };
 }
 
 export async function syncVisaStatusFromEmails(opts?: {

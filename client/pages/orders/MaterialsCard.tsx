@@ -26,31 +26,12 @@ import {
 } from "lucide-react";
 import {
     STANDARD_PLUGIN_ID,
+    buildDefaultMaterialItems,
     type OrderCustomerInfo,
     type OrderMaterialItem,
     type OrderMaterialStatus,
     type StandardPluginData,
 } from "../../../shared/modules/order/plugins/standard.manifest";
-
-const DEFAULT_TEMPLATES: Record<string, string[]> = {
-    旅游: ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "行程单", "在职/在读证明", "银行流水", "旅行保险"],
-    商务: ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "商务邀请函", "在职及派遣证明", "银行流水", "旅行保险"],
-    探亲: ["护照首页", "签证申请表/预约单", "机票预订单", "邀请函及邀请人证件", "亲属关系证明", "在职/在读证明", "银行流水", "旅行保险"],
-    留学: ["护照首页", "签证申请表/预约单", "录取通知书/CAS/I-20", "资金证明", "学历/成绩单", "体检/肺结核证明"],
-    工作: ["护照首页", "签证申请表/预约单", "工作许可/担保证明", "劳动合同", "学历/无犯罪证明", "资金证明"],
-};
-
-function defaultItemsForCustomer(c: OrderCustomerInfo): OrderMaterialItem[] {
-    const vt = String(c.visa_type || "").trim();
-    const names = DEFAULT_TEMPLATES[vt] || DEFAULT_TEMPLATES["旅游"];
-    const now = Date.now();
-    return names.map((name, idx) => ({
-        id: `mat_${c.id}_${idx}_${now.toString(36)}`,
-        name,
-        status: "pending",
-        updated_at: now,
-    }));
-}
 
 const STATUS_META: Record<
     OrderMaterialStatus,
@@ -123,7 +104,7 @@ export function MaterialsCard({
         const next = { ...matMap };
         for (const c of customers) {
             if (!next[c.id] || next[c.id].length === 0) {
-                next[c.id] = defaultItemsForCustomer(c);
+                next[c.id] = buildDefaultMaterialItems(c.visa_type, c.destination || undefined);
             }
         }
         await saveMap(next);
@@ -395,13 +376,30 @@ export function MaterialsCard({
                                                     key={it.id}
                                                     className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
                                                 >
-                                                    <div className="flex min-w-0 items-center gap-2">
-                                                        <FileText className="text-muted-foreground size-3.5 shrink-0" />
-                                                        <span className="truncate font-medium">{it.name}</span>
-                                                        {it.file_name && (
-                                                            <span className="text-muted-foreground max-w-[180px] truncate text-xs">
-                                                                ({it.file_name})
-                                                            </span>
+                                                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                                            <FileText className="text-muted-foreground size-3.5 shrink-0" />
+                                                            <span className="truncate font-medium">{it.name}</span>
+                                                            {it.scope === "country" && (
+                                                                <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700">
+                                                                    国家专属{it.country ? ` · ${it.country}` : ""}
+                                                                </span>
+                                                            )}
+                                                            {it.scope === "common" && (
+                                                                <span className="inline-flex shrink-0 items-center rounded-full border border-zinc-200 bg-zinc-50 px-1.5 py-0.5 text-[10px] leading-none font-medium text-zinc-500">
+                                                                    通用
+                                                                </span>
+                                                            )}
+                                                            {it.file_name && (
+                                                                <span className="text-muted-foreground max-w-[180px] truncate text-xs">
+                                                                    ({it.file_name})
+                                                                </span>
+                                                            )}
+                                                        </div>
+                                                        {it.note && (
+                                                            <p className="text-muted-foreground pl-5 text-xs leading-snug">
+                                                                {it.note}
+                                                            </p>
                                                         )}
                                                     </div>
                                                     <div className="flex items-center gap-1.5">

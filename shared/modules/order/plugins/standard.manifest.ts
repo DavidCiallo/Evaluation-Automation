@@ -122,6 +122,74 @@ export interface OrderMaterialItem {
     updated_at?: number;
 }
 
+export const DEFAULT_MATERIAL_TEMPLATES: Record<string, Array<{ name: string; scope: "common" | "country" }>> = {
+    旅游: [
+        { name: "护照首页", scope: "common" },
+        { name: "签证申请表/预约单", scope: "country" },
+        { name: "机票预订单", scope: "country" },
+        { name: "酒店预订单", scope: "country" },
+        { name: "行程单", scope: "country" },
+        { name: "在职/在读证明", scope: "common" },
+        { name: "银行流水", scope: "common" },
+        { name: "旅行保险", scope: "common" },
+    ],
+    商务: [
+        { name: "护照首页", scope: "common" },
+        { name: "签证申请表/预约单", scope: "country" },
+        { name: "机票预订单", scope: "country" },
+        { name: "酒店预订单", scope: "country" },
+        { name: "商务邀请函", scope: "country" },
+        { name: "在职及派遣证明", scope: "common" },
+        { name: "银行流水", scope: "common" },
+        { name: "旅行保险", scope: "common" },
+    ],
+    探亲: [
+        { name: "护照首页", scope: "common" },
+        { name: "签证申请表/预约单", scope: "country" },
+        { name: "机票预订单", scope: "country" },
+        { name: "邀请函及邀请人证件", scope: "country" },
+        { name: "亲属关系证明", scope: "common" },
+        { name: "在职/在读证明", scope: "common" },
+        { name: "银行流水", scope: "common" },
+        { name: "旅行保险", scope: "common" },
+    ],
+    留学: [
+        { name: "护照首页", scope: "common" },
+        { name: "签证申请表/预约单", scope: "country" },
+        { name: "录取通知书/CAS/I-20", scope: "country" },
+        { name: "资金证明", scope: "common" },
+        { name: "学历/成绩单", scope: "common" },
+        { name: "体检/肺结核证明", scope: "common" },
+    ],
+    工作: [
+        { name: "护照首页", scope: "common" },
+        { name: "签证申请表/预约单", scope: "country" },
+        { name: "工作许可/担保证明", scope: "country" },
+        { name: "劳动合同", scope: "common" },
+        { name: "学历/无犯罪证明", scope: "common" },
+        { name: "资金证明", scope: "common" },
+    ],
+};
+
+export function buildDefaultMaterialItems(
+    visaType: string | null | undefined,
+    country?: string,
+): OrderMaterialItem[] {
+    const vt = String(visaType || "").trim();
+    const tpl = DEFAULT_MATERIAL_TEMPLATES[vt] || DEFAULT_MATERIAL_TEMPLATES["旅游"];
+    const now = Date.now();
+    const rand = Math.random().toString(36).slice(2, 6);
+    const trimmedCountry = country ? String(country).trim() : "";
+    return tpl.map((entry, idx) => ({
+        id: `mat_${idx}_${now.toString(36)}_${rand}`,
+        name: entry.name,
+        status: "pending" as OrderMaterialStatus,
+        scope: entry.scope,
+        ...(entry.scope === "country" && trimmedCountry ? { country: trimmedCountry } : {}),
+        updated_at: now,
+    }));
+}
+
 export type CountryTrackStatus = "primary" | "parallel" | "committed" | "archived";
 
 export interface CountryTrack {

@@ -36,14 +36,24 @@ function passportName(p: VisagoPassport): string {
     return /[\u4e00-\u9fa5]/.test(last + first) ? `${last}${first}` : [first, last].filter(Boolean).join(" ");
 }
 
+function customerVisaTypeOf(raw: unknown): string {
+    const v = String(raw || "").trim();
+    if (!v) return "旅游";
+    if (/商务|business/i.test(v)) return "商务";
+    if (/探亲|访友|family|visit/i.test(v)) return "探亲访友";
+    if (/旅游|tourist|tourism/i.test(v)) return "旅游";
+    return v;
+}
+
 function buildOrderFields(o: VisagoOrder): Parameters<typeof orderRepo.insert>[0] {
+    const customerVisaType = customerVisaTypeOf((o as any).visa);
     const customers = (o.passports || [])
         .map((p, i) => ({
             id: nanoid(8),
             customer_id: null,
             // 主申请人用订单上的中文名：护照里的 first/last 拼出来是全大写拼音
             name: (i === 0 ? String(o.customer_name || "").trim() : "") || passportName(p),
-            visa_type: null,
+            visa_type: customerVisaType,
             departure: o.origin_code === "UK" ? "英国" : "中国",
             destination: o.country_name || null,
         }))
@@ -123,6 +133,15 @@ export async function syncVisagoOrders(): Promise<{ created: number; scanned: nu
                 const order = await orderRepo.insert(buildOrderFields(o));
                 const { tryAutomationEvent } = await import("../job/event-bus");
                 void tryAutomationEvent(order.id, "order_created");
+                void tryAutomationEvent(order.id, "visago_synced");
+                const { emitEvent } = await import("../automation/automation.service");
+                void emitEvent({
+                    type: "visago.order_created",
+                    source: "visago",
+                    order_id: order.id,
+                    dedupe_key: "visago:order:" + o.id,
+                    payload: { order_id: order.id, visago_id: o.id },
+                }).catch(() => {});
                 latest = Math.max(latest, t);
                 created++;
             } catch (e) {

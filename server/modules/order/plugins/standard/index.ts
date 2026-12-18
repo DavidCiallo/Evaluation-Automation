@@ -10,9 +10,12 @@ import { agentLabel, isKnownAgent } from "../../../../../shared/modules/case/cas
 import {
     standardManifest,
     STANDARD_PLUGIN_ID,
+    effectiveCustomers,
+    buildDefaultMaterialItems,
     type OrderCustomerInfo,
     type OrderInfoDraft,
     type OrderInfoConfirmed,
+    type OrderMaterialItem,
     type FormAssignment,
     type StandardPluginData,
 } from "../../../../../shared/modules/order/plugins/standard.manifest";
@@ -571,10 +574,117 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             return { forms };
         },
 
-        "save-materials": async (_order: OrderEntity, payload: any, ctx: PluginContext) => {
+        "auto-init-materials": async (order: OrderEntity, _payload: any, ctx: PluginContext) => {
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = effectiveCustomers(order);
+            if (customers.length === 0) {
+                return { initialized_customers: 0, attached_vouchers: 0 };
+            }
+
+            const existingMap = std.materials_by_customer || {};
+            const nextMap: Record<string, OrderMaterialItem[]> = {};
+            for (const [cid, list] of Object.entries(existingMap)) {
+                nextMap[cid] = Array.isArray(list) ? list.map((it) => ({ ...it })) : [];
+            }
+
+            let initializedCustomers = 0;
+            let attachedVouchers = 0;
+            let changed = false;
+
+            for (const c of customers) {
+                if (!nextMap[c.id] || nextMap[c.id].length === 0) {
+                    nextMap[c.id] = buildDefaultMaterialItems(c.visa_type, c.destination || undefined);
+                    initializedCustomers += 1;
+                    changed = true;
+                }
+            }
+
+            // 检查活跃办签账号上的预约凭证，自动归入「签证申请表/预约单」条目
+            const accountPoolRepo = Repository.instance<any>("AccountPool");
+            const accounts = await accountPoolRepo.find({ order_id: order.id }, { limit: 200 });
+            const activeAccounts = accounts.filter((a: any) => !a.archived && !a.delete_time);
+            const allCustomerIds = new Set(customers.map((c) => c.id));
+            const now = Date.now();
+
+            for (const acc of activeAccounts) {
+                const vouchers = Array.isArray(acc.appointment_vouchers) ? acc.appointment_vouchers : [];
+                const voucher = vouchers.find((v: any) => v && String(v.storage_name || "").trim());
+                if (!voucher) continue;
+
+                const rawUrl = String(voucher.storage_name || "").trim();
+                const fileUrl =
+                    rawUrl.startsWith("/") || /^https?:\/\//i.test(rawUrl) ? rawUrl : `/api/media/${rawUrl}`;
+                const coveredIds: string[] =
+                    Array.isArray(acc.customer_ids) && acc.customer_ids.length > 0
+                        ? acc.customer_ids.filter((id: string) => allCustomerIds.has(id))
+                        : customers.map((c) => c.id);
+
+                for (const cid of coveredIds) {
+                    const items = nextMap[cid];
+                    if (!items || items.length === 0) continue;
+                    const idx = items.findIndex(
+                        (it) => it.name === "签证申请表/预约单" || /预约单|预约信/.test(String(it.name || "")),
+                    );
+                    if (idx >= 0 && !items[idx].file_url) {
+                        items[idx] = {
+                            ...items[idx],
+                            file_url: fileUrl,
+                            file_name: voucher.filename || items[idx].file_name,
+                            status: "ready",
+                            note: "预约信已自动归入",
+                            updated_at: now,
+                        };
+                        attachedVouchers += 1;
+                        changed = true;
+                    }
+                }
+            }
+
+            if (changed) {
+                await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                    materials_by_customer: nextMap,
+                });
+            }
+
+            return {
+                initialized_customers: initializedCustomers,
+                attached_vouchers: attachedVouchers,
+            };
+        },
+
+        "save-materials": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
+            const nextMatMap: Record<string, OrderMaterialItem[]> = payload?.materials_by_customer || {};
             await ctx.setPluginData(STANDARD_PLUGIN_ID, {
-                materials_by_customer: payload?.materials_by_customer || {},
+                materials_by_customer: nextMatMap,
             });
+
+            const customers = effectiveCustomers(order);
+            if (customers.length > 0) {
+                let allReady = true;
+                let anyFileUrl = false;
+                for (const c of customers) {
+                    const items = nextMatMap[c.id] || [];
+                    if (items.length === 0 || !items.every((it) => it.status === "ready")) {
+                        allReady = false;
+                        break;
+                    }
+                    if (items.some((it) => Boolean(it.file_url))) {
+                        anyFileUrl = true;
+                    }
+                }
+                if (allReady && anyFileUrl) {
+                    const { emitEvent } = await import("../../../automation/automation.service");
+                    void emitEvent({
+                        type: "materials.ready",
+                        source: "materials",
+                        order_id: order.id,
+                        payload: { order_id: order.id },
+                    }).catch(() => {});
+                    const { tryAutomationEvent } = await import("../../../job/event-bus");
+                    void tryAutomationEvent(order.id, "materials_ready");
+                }
+            }
+
             return { ok: true };
         },
 
@@ -591,13 +701,16 @@ export const standardOrderPlugin: ServerOrderPlugin = {
 
             const entries: Array<{ name: string; data: Uint8Array }> = [];
             const uploadsDir = path.join(process.cwd(), "data", "uploads");
+            const mediaDir = path.join(process.cwd(), "data", "media");
             for (const [cid, items] of Object.entries(matMap)) {
                 const prefix = customers.length > 1 ? `${nameOf(cid)}_` : "";
                 for (const it of items || []) {
                     if (!it.file_url) continue;
                     const fname = path.basename(String(it.file_url).split("?")[0]);
-                    const full = path.join(uploadsDir, fname);
-                    if (!fs.existsSync(full)) continue;
+                    const uploadPath = path.join(uploadsDir, fname);
+                    const mediaPath = path.join(mediaDir, fname);
+                    const full = fs.existsSync(uploadPath) ? uploadPath : (fs.existsSync(mediaPath) ? mediaPath : "");
+                    if (!full) continue;
                     const ext = path.extname(it.file_name || fname) || "";
                     const entryName = `${prefix}${it.name}${ext}`;
                     entries.push({ name: entryName, data: fs.readFileSync(full) });
@@ -616,9 +729,11 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             });
 
             // 若订单来自 VisaGo，自动推送压缩包链接给 VisaGo
-            const visagoMatch = JSON.stringify(order.remarks || []).match(/VisaGo \(([A-Z0-9]+)\)/);
+            const visagoOrderId =
+                String((order as any).external_id || "").trim() ||
+                (JSON.stringify(order.remarks || []).match(/VisaGo[^\w]*([A-Z0-9_-]{4,12})/i)?.[1] || "");
             let pushedToVisaGo = false;
-            if (visagoMatch?.[1]) {
+            if (visagoOrderId) {
                 const visagoBase = process.env.VISAGO_BASE_URL || "http://192.168.1.14:4200";
                 const publicOrigin = process.env.STUDIO_PUBLIC_URL || "https://studio.noworrytourism.cn";
                 try {
@@ -626,7 +741,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
                         body: JSON.stringify({
-                            order_id: visagoMatch[1],
+                            order_id: visagoOrderId,
                             zip_url: `${publicOrigin}${saved.url}`,
                             zip_name: zipFilename,
                         }),
@@ -1107,6 +1222,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "add-parallel-country": {},
         "switch-country": {},
         "commit-country": {},
+        "auto-init-materials": {},
     },
 
     onMessage: async (order: OrderEntity, msg: ConversationEntity): Promise<PluginMessageResult | void> => {

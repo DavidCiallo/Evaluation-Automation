@@ -8,6 +8,11 @@ import { appendRemark, dispatchPluginAction } from "../order/order.service";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
 import type { PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
 import {
+    STANDARD_PLUGIN_ID,
+    effectiveCustomers,
+    type StandardPluginData,
+} from "../../../shared/modules/order/plugins/standard.manifest";
+import {
     ORDER_STAGE_LABEL,
     type OrderRequirementView,
     type OrderStageId,
@@ -58,11 +63,11 @@ async function describeStage(evaluation: Evaluation): Promise<string> {
 
 interface StepRun {
     message: string | null;
-    stage: OrderStageId;
+    stage: OrderStageId | null;
     waivers: Record<string, StageWaiver>;
 }
 
-const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity) => Promise<StepRun> }> = {
+const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity, aiPrompt?: string) => Promise<StepRun> }> = {
     ingest_forms: {
         available: () => true,
         run: async (order) => {
@@ -205,36 +210,21 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
     init_materials: {
         available: () => true,
         run: async (order) => {
-            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-            const customers = effectiveCustomers(order);
-            const matMap = { ...(std.materials_by_customer || {}) };
-            const defaults = ["护照首页", "签证申请表/预约单", "机票预订单", "酒店预订单", "行程单", "在职/在读证明", "银行流水", "旅行保险"];
-            let initialized = 0;
-            const now = Date.now();
-            for (const c of customers) {
-                if (matMap[c.id]?.length > 0) continue;
-                matMap[c.id] = defaults.map((name, idx) => ({
-                    id: `mat_${c.id}_${idx}_${now.toString(36)}`,
-                    name,
-                    status: "pending" as const,
-                    updated_at: now,
-                }));
-                initialized++;
-            }
-            if (initialized > 0) {
-                await orderRepo.update(
-                    { id: order.id },
-                    { data: { ...(order.data || {}), [STANDARD_PLUGIN_ID]: { ...std, materials_by_customer: matMap } } },
-                );
-            }
-            return { message: initialized > 0 ? `已为 ${initialized} 位客户初始化材料清单` : "材料清单均已初始化", stage: null, waivers: getStageWaivers(order) };
+            const { result: res } = await dispatchPluginAction(order.id, STANDARD_PLUGIN_ID, "auto-init-materials", {});
+            const initialized = Number(res?.initialized ?? 0);
+            const attached = Number(res?.attached ?? 0);
+            const msg =
+                res?.message ||
+                (initialized > 0 || attached > 0
+                    ? `已为 ${initialized} 位客户初始化材料清单${attached > 0 ? `并归入 ${attached} 份预约信` : ""}`
+                    : "材料清单均已初始化");
+            return { message: msg, stage: null, waivers: getStageWaivers(order) };
         },
     },
     pack_push_materials: {
         available: () => true,
         run: async (order) => {
-            const { runPluginAction } = await import("../order/order.service");
-            const res: any = await runPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
+            const { result: res } = await dispatchPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
             return {
                 message: res?.pushed_to_visago
                     ? `已打包 ${res.file_count} 份材料并推送至 VisaGo`
@@ -249,7 +239,7 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
         run: async (order) => {
             const { emailClient } = await import("../../lib/email-client");
             const { emitEvent, processNextPendingEvents } = await import("../automation/automation.service");
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            const accounts = await accountRepo.find({ order_id: order.id });
             const emails = accounts.map((a) => a.email).filter(Boolean);
             if (emails.length === 0) return { message: "订单尚未绑定办签邮箱", stage: null, waivers: getStageWaivers(order) };
             let emitted = 0;
@@ -275,8 +265,7 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
         available: () => true,
         run: async (order) => {
             const { emailClient } = await import("../../lib/email-client");
-            const { appendRemark } = await import("../order/order.service");
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            const accounts = await accountRepo.find({ order_id: order.id });
             let found = 0;
             for (const acc of accounts) {
                 if (!acc.email) continue;
@@ -319,9 +308,9 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             if (!isLlmConfigured()) throw new Error("LLM 未配置，无法执行 AI 自由指令");
 
             const { precedingStages } = await import("../../../shared/modules/order/stage");
-            const { appendRemark, setOrderVisaType, runPluginAction } = await import("../order/order.service");
+            const { setOrderVisaType } = await import("../order/order.service");
             const evaluation = await evaluateOrderStages(order);
-            const accounts = await accountPoolRepo.find({ order_id: order.id });
+            const accounts = await accountRepo.find({ order_id: order.id });
             const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
 
             const ctx = {
@@ -389,7 +378,7 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
                 } else if (act.tool === "waive_stage" && args.stage_id) {
                     const fresh = (await orderRepo.findOne({ id: order.id })) || order;
                     const waivers = { ...getStageWaivers(fresh) };
-                    waivers[String(args.stage_id) as any] = { by: "AI 代理", time: Date.now(), reason: String(args.reason || "AI 指令豁免") };
+                    waivers[String(args.stage_id) as OrderStageId] = { by: "AI 代理", time: Date.now(), reason: String(args.reason || "AI 指令豁免") };
                     const freshStd = (fresh.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
                     await orderRepo.update(
                         { id: order.id },
@@ -401,7 +390,7 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
                     executed.push(`签证类型→${args.visa_type}`);
                 } else if (act.tool === "update_visa_status" && args.status) {
                     for (const acc of accounts) {
-                        await accountPoolRepo.update({ id: acc.id }, { visa_status: String(args.status) as any, visa_status_time: Date.now() });
+                        await accountRepo.update({ id: acc.id }, { visa_status: String(args.status) as any, visa_status_time: Date.now() });
                     }
                     executed.push(`签证状态→${args.status}`);
                 } else if (act.tool === "issue_confirmation") {
@@ -412,7 +401,7 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
                     await HOOKS.init_materials.run(order);
                     executed.push("初始化材料清单");
                 } else if (act.tool === "pack_push_materials") {
-                    await runPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
+                    await dispatchPluginAction(order.id, STANDARD_PLUGIN_ID, "pack-materials", {});
                     executed.push("打包并推送材料");
                 } else if (act.tool === "add_remark" && args.content) {
                     await appendRemark(order.id, `[AI 指令] ${String(args.content)}`, "auto");

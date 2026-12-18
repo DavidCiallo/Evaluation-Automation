@@ -69,6 +69,29 @@ export async function buildSnapshot(customer: OrderCustomerInfo): Promise<Confir
 }
 
 
+async function emitAllSignedIfReady(orderId: string): Promise<void> {
+    try {
+        const order = await orderRepo.findOne({ id: orderId });
+        if (!order) return;
+        const customers = effectiveCustomers(order);
+        if (customers.length === 0) return;
+        const rows = await repo.find({ order_id: orderId });
+        const signed = new Set(rows.filter((r) => r.status === "signed").map((r) => r.customer_id));
+        if (customers.every((c) => signed.has(c.id))) {
+            const { emitEvent } = await import("../automation/automation.service");
+            await emitEvent({
+                type: "confirmation.signed",
+                source: "confirmation",
+                order_id: orderId,
+                dedupe_key: "conf_all_signed:" + orderId,
+                payload: { order_id: orderId },
+            });
+        }
+    } catch {
+        // fire-and-forget
+    }
+}
+
 export async function listByOrder(orderId: string): Promise<ConfirmationDTO[]> {
     const rows = (await repo.find({ order_id: orderId })).filter((e) => e.status !== "revoked");
     const before = new Map(rows.map((e) => [e.id, e.status]));
@@ -76,6 +99,7 @@ export async function listByOrder(orderId: string): Promise<ConfirmationDTO[]> {
     if (refreshed > 0) {
         const { triggerForReceivedConfirmations } = await import("../form/submission-sync.service");
         await triggerForReceivedConfirmations(before).catch(() => {});
+        void emitAllSignedIfReady(orderId);
     }
     return rows.sort((a, b) => a.create_time - b.create_time).map((e) => toDTO(e));
 }
@@ -369,6 +393,9 @@ export async function submitByToken(
     });
 
     const updated = await repo.findOne({ token });
+    if (updated?.status === "signed") {
+        void emitAllSignedIfReady(found.order_id);
+    }
     return { status: updated?.status || "signed", customer_name: updated?.customer_name || "" };
 }
 
@@ -389,6 +416,10 @@ export async function syncAllPendingConfirmations(): Promise<number> {
         if (refreshed > 0) {
             const { triggerForReceivedConfirmations } = await import("../form/submission-sync.service");
             await triggerForReceivedConfirmations(before).catch(() => {});
+            const touchedOrderIds = new Set(
+                pending.filter((e) => e.status === "signed" && before.get(e.id) !== "signed").map((e) => e.order_id),
+            );
+            for (const oid of touchedOrderIds) void emitAllSignedIfReady(oid);
             console.log(`[confirmation-sync] synced ${refreshed} signed confirmation(s)`);
         }
         return refreshed;

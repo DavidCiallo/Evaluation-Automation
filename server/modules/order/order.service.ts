@@ -983,6 +983,14 @@ export async function ingestVisagoAppointmentPdf(input: {
             );
         }
 
+        void emitEvent({
+            type: "appointment.booked",
+            source: "visago",
+            order_id: hitOrder.id,
+            dedupe_key: `appt:${hitOrder.id}:${actualPlace}`,
+            payload: { order_id: hitOrder.id, actual_place: actualPlace },
+        }).catch(() => {});
+
         if (!alreadyProcessedOrder) {
             await appendRemark(
                 hitOrder.id,

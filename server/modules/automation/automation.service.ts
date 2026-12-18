@@ -59,14 +59,50 @@ const BUILTIN_PIPELINES: Array<Omit<AutomationPipelineEntity, "create_time" | "u
     {
         id: "builtin_visago_created",
         name: "VisaGo 新单 → 自动记录来源并刷新表单匹配",
-        description: "当 VisaGo 新建订单同步过来时，记录事件流并自动尝试匹配内置表单与刷新进度。",
+        description: "当 VisaGo 新建订单同步过来时，记录事件流、自动豁免信息确认并尝试匹配内置表单与刷新进度。",
         enabled: true,
         is_builtin: true,
         trigger_event: "visago.order_created",
         match_keyword: "",
         mode: "rule",
         ai_prompt: "",
-        actions: [{ type: "refresh_order_forms" }],
+        actions: [{ type: "refresh_order_forms" }, { type: "waive_visago_confirmation" }],
+    },
+    {
+        id: "builtin_confirmation_allocate",
+        name: "确认单全部回签 → 自动分配办签账号并挂接客户",
+        description: "当订单内所有客户确认单全部回签后，自动从邮箱池分配办签账号并挂接客户。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "confirmation.signed",
+        match_keyword: "",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "auto_allocate_accounts" }],
+    },
+    {
+        id: "builtin_appointment_init_materials",
+        name: "预约成功 → 自动初始化材料清单并归入预约信",
+        description: "当订单获取到实际预约时间后，自动按签证类型初始化标准材料清单并将已有预约信 PDF 归入。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "appointment.booked",
+        match_keyword: "",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "init_materials" }],
+    },
+    {
+        id: "builtin_materials_auto_pack",
+        name: "材料全部就绪 → 自动打包 ZIP 并推送至 VisaGo",
+        description: "当订单所有客户的材料清单全部就绪后，自动打包为 ZIP 压缩包并推送至 VisaGo。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "materials.ready",
+        match_keyword: "",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "pack_push_materials" }],
     },
     {
         id: "builtin_material_packed",
@@ -96,11 +132,25 @@ const BUILTIN_PIPELINES: Array<Omit<AutomationPipelineEntity, "create_time" | "u
 
 export async function seedDefaultPipelines(): Promise<{ seeded: number; total: number }> {
     const existing = await pipelineRepo.find({}, { limit: 500 });
-    const existingIds = new Set(existing.map((p) => p.id));
+    const existingById = new Map(existing.map((p) => [p.id, p]));
     const now = Date.now();
     let seeded = 0;
     for (const bp of BUILTIN_PIPELINES) {
-        if (existingIds.has(bp.id)) continue;
+        const cur = existingById.get(bp.id);
+        if (cur) {
+            // 幂等升级既有 builtin_visago_created：补齐 waive_visago_confirmation 动作，保留用户启用状态
+            if (
+                bp.id === "builtin_visago_created" &&
+                cur.is_builtin &&
+                !(cur.actions || []).some((a) => a.type === "waive_visago_confirmation")
+            ) {
+                await pipelineRepo.update(
+                    { id: cur.id },
+                    { actions: [...(cur.actions || []), { type: "waive_visago_confirmation" }], update_time: now },
+                );
+            }
+            continue;
+        }
         await pipelineRepo.insert({
             ...bp,
             create_time: now,
@@ -298,6 +348,71 @@ async function runActionStep(
                 return { ...base, status: issued > 0 ? "ok" : "skipped", detail: issued > 0 ? `自动签发 ${issued} 份 3 天确认单` : "无需新签发确认单" };
             }
 
+            case "auto_allocate_accounts": {
+                const orderId = ev.order_id || String(ev.payload?.order_id || "").trim();
+                if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
+                const { autoAllocateAccountsForOrder } = await import("../account-pool/account-pool.service");
+                const res: any = await autoAllocateAccountsForOrder(orderId);
+                const allocated = Number(res?.allocated ?? res?.created ?? 0);
+                return {
+                    ...base,
+                    status: allocated > 0 ? "ok" : "skipped",
+                    detail: res?.message || (allocated > 0 ? `已自动分配 ${allocated} 个办签账号` : "无需新分配办签账号"),
+                };
+            }
+
+            case "init_materials": {
+                const orderId = ev.order_id || String(ev.payload?.order_id || "").trim();
+                if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
+                const { dispatchPluginAction } = await import("../order/order.service");
+                const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "auto-init-materials", {});
+                const initialized = Number(result?.initialized ?? 0);
+                const attached = Number(result?.attached ?? 0);
+                return {
+                    ...base,
+                    status: initialized > 0 || attached > 0 ? "ok" : "skipped",
+                    detail:
+                        result?.message ||
+                        (initialized > 0 || attached > 0
+                            ? `已初始化 ${initialized} 位客户材料清单${attached > 0 ? `并归入 ${attached} 份预约信` : ""}`
+                            : "材料清单均已初始化"),
+                };
+            }
+
+            case "pack_push_materials": {
+                const orderId = ev.order_id || String(ev.payload?.order_id || "").trim();
+                if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
+                const { dispatchPluginAction } = await import("../order/order.service");
+                const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "pack-materials", {});
+                return {
+                    ...base,
+                    status: "ok",
+                    detail: result?.pushed_to_visago
+                        ? `已打包 ${result.file_count || 0} 份材料并推送至 VisaGo`
+                        : `已打包 ${result?.file_count || 0} 份材料为 ZIP`,
+                };
+            }
+
+            case "waive_visago_confirmation": {
+                const orderId = ev.order_id || String(ev.payload?.order_id || "").trim();
+                if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
+                const order = await orderRepo.findOne({ id: orderId });
+                if (!order || order.cancelled_at || order.delete_time) {
+                    return { ...base, status: "skipped", detail: "订单不存在或已取消" };
+                }
+                const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                if (std.stageWaivers?.info_confirmation) {
+                    return { ...base, status: "skipped", detail: "信息确认阶段已豁免" };
+                }
+                const { dispatchPluginAction } = await import("../order/order.service");
+                await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "waive-stage", {
+                    stage: "info_confirmation",
+                    reason: "VisaGo 来源",
+                    by: "VisaGo",
+                });
+                return { ...base, status: "ok", detail: "已自动豁免信息确认阶段（VisaGo 来源）" };
+            }
+
             case "vfs_pdf_match": {
                 const emailId = String(ev.payload?.email_id || "").trim();
                 const fromAddr = String(ev.payload?.from || "").toLowerCase();
@@ -390,6 +505,7 @@ async function runActionStep(
                             upload_time: now,
                         };
 
+                        let actualPlaceNewlySet = false;
                         if (!vfsAcct) {
                             vfsAcct = {
                                 id: nanoid(8),
@@ -424,7 +540,9 @@ async function runActionStep(
                                 version: 1,
                             };
                             await accountPoolRepo.insert(vfsAcct);
+                            actualPlaceNewlySet = Boolean(actualPlace);
                         } else {
+                            const prevActualPlace = String(vfsAcct.actual_place || "").trim();
                             const existingVouchers = vfsAcct.appointment_vouchers || [];
                             const nextVouchers = existingVouchers.some((v) => v.filename === voucher.filename)
                                 ? existingVouchers
@@ -442,6 +560,17 @@ async function runActionStep(
                                     update_time: now,
                                 },
                             );
+                            actualPlaceNewlySet = Boolean(actualPlace) && prevActualPlace !== actualPlace;
+                        }
+
+                        if (actualPlaceNewlySet && vfsAcct.order_id) {
+                            void emitEvent({
+                                type: "appointment.booked",
+                                source: "email",
+                                order_id: vfsAcct.order_id,
+                                dedupe_key: `appt:${vfsAcct.id}:${actualPlace}`,
+                                payload: { order_id: vfsAcct.order_id, account_id: vfsAcct.id, actual_place: actualPlace },
+                            }).catch(() => {});
                         }
 
                         await appendRemark(
@@ -589,17 +718,51 @@ async function runActionStep(
                 }
 
                 const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
+                let applyVisaStatusUpdateFn: ((accountId: string, input: any) => Promise<any>) | null = null;
+                if (visaStatus) {
+                    try {
+                        const mod: any = await import("../account-pool/visa-status.service");
+                        if (typeof mod?.applyVisaStatusUpdate === "function") {
+                            applyVisaStatusUpdateFn = mod.applyVisaStatusUpdate;
+                        }
+                    } catch {
+                        // fallback to direct accountPoolRepo update
+                    }
+                }
                 for (const acc of matched) {
                     const patch: Record<string, any> = {};
                     if (visaStatus) {
-                        patch.visa_status = visaStatus;
-                        patch.visa_status_time = now;
+                        if (applyVisaStatusUpdateFn) {
+                            await applyVisaStatusUpdateFn(acc.id, {
+                                status: visaStatus as any,
+                                source: "email",
+                                summary: note || subject,
+                                email_id: ev.payload?.email_id || null,
+                                email_from: ev.payload?.from || null,
+                                email_subject: subject,
+                                matched_by: "llm",
+                            });
+                        } else {
+                            patch.visa_status = visaStatus;
+                            patch.visa_status_time = now;
+                        }
                     }
+                    let actualPlaceNewlySet = false;
                     if (actualPlace && !String(acc.actual_place || "").trim()) {
                         patch.actual_place = actualPlace;
+                        actualPlaceNewlySet = true;
                     }
                     if (Object.keys(patch).length > 0) {
                         await accountPoolRepo.update({ id: acc.id }, patch);
+                    }
+                    if (actualPlaceNewlySet && acc.order_id) {
+                        void emitEvent({
+                            type: "appointment.booked",
+                            source: "email",
+                            order_id: acc.order_id,
+                            dedupe_key: `appt:${acc.id}:${actualPlace}`,
+                            payload: { order_id: acc.order_id, account_id: acc.id, actual_place: actualPlace },
+                        }).catch(() => {});
                     }
                     if (actualPlace && acc.order_id) {
                         await ensureFormOrWaiveOnAppointment(acc.order_id).catch(() => {});

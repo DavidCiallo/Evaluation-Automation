@@ -17,6 +17,7 @@ import { effectiveCustomers } from "../../../shared/modules/order/plugins/standa
 import type { OrderCustomerInfo } from "../../../shared/modules/order/plugins/standard.manifest";
 import { buildSnapshot } from "../confirmation/confirmation.service";
 import { emailClient } from "../../lib/email-client";
+import { appendRemark } from "../order/order.service";
 
 const repo: Repository<PoolAccountEntity> = Repository.instance("AccountPool");
 const orderRepo: Repository<OrderEntity> = Repository.instance("Order");
@@ -165,6 +166,92 @@ export async function planAccounts(orderId: string, platform?: PoolPlatform): Pr
     return listByOrder(orderId);
 }
 
+export async function autoAllocateAccountsForOrder(
+    orderId: string,
+): Promise<{ created: number; skipped_reason?: string }> {
+    const order = await orderRepo.findOne({ id: orderId });
+    if (!order) return { created: 0, skipped_reason: "订单不存在" };
+
+    const allExisting = await listByOrder(orderId);
+    const existing = allExisting.filter((a) => !a.archived);
+    if (existing.length > 0) return { created: 0, skipped_reason: "已有活跃办签账号" };
+
+    const customers = effectiveCustomers(order);
+    if (customers.length === 0) return { created: 0, skipped_reason: "尚无客户名单" };
+
+    const dest = String(customers[0]?.destination || "").trim();
+    const visaType = String(order.visa_type || "").trim().toLowerCase();
+
+    let platforms: PoolPlatform[];
+    let needMailbox = false;
+    if (visaType === "fr" || dest === "法国") {
+        platforms = ["fv", "tls"];
+        needMailbox = true;
+    } else if (visaType === "es" || dest === "西班牙") {
+        platforms = ["bls"];
+    } else {
+        platforms = ["vfs"];
+    }
+
+    let mailbox: Awaited<ReturnType<typeof emailClient.pickFreeMailbox>> = null;
+    if (needMailbox) {
+        try {
+            mailbox = await emailClient.pickFreeMailbox(["icloud.com", "163.com"]);
+        } catch (e: any) {
+            console.error("[account-pool] 自动分配取邮箱失败，留空由客服手填:", e?.message || e);
+        }
+    }
+
+    const now = Date.now();
+    const customerIds = customers.map((c) => c.id);
+    const departure = customers[0]?.departure || "";
+    let nextSeq = allExisting.reduce((m, a) => Math.max(m, a.seq || 0), allExisting.length) + 1;
+
+    for (const plat of platforms) {
+        const seq = nextSeq++;
+        const row: PoolAccountEntity = {
+            id: nanoid(8),
+            create_time: now,
+            update_time: null,
+            delete_time: null,
+            order_id: orderId,
+            seq,
+            label: `账号 ${seq}`,
+            email: mailbox?.address || "",
+            mailbox_id: mailbox?.id || null,
+            mailbox_labels: mailbox?.labels || [],
+            grant_end_time: null,
+            password: "",
+            customer_ids: customerIds,
+            platforms: [plat],
+            departure,
+            destination: dest,
+            fv_numbers: {},
+            tls_links: [],
+            expected_place: "",
+            actual_place: "",
+            vouchers: [],
+            appointment_vouchers: [],
+            remark: null,
+            error: null,
+            task_id: null,
+            registered_time: null,
+            version: 1,
+        };
+        await repo.insert(row);
+    }
+
+    const platText = platforms.map((p) => p.toUpperCase()).join(" + ");
+    const mailNote = mailbox?.address ? `，已分配邮箱 ${mailbox.address}` : "";
+    await appendRemark(
+        orderId,
+        `【自动分配账号】已创建 ${platforms.length} 个办签账号（${platText}），关联 ${customers.length} 位申请人${mailNote}`,
+        "auto",
+    ).catch(() => {});
+
+    return { created: platforms.length };
+}
+
 export async function upsertAccount(
     id: string,
     patch: {
@@ -241,6 +328,24 @@ export async function upsertAccount(
 
     const next = (await findOne(id))!;
     if (next.email && next.password) void tryAutomationEvent(next.order_id, "account_bound");
+
+    const prevActual = String(row.actual_place || "").trim();
+    const nextActual = patch.actual_place !== undefined ? String(patch.actual_place || "").trim() : prevActual;
+    if (!prevActual && nextActual) {
+        void tryAutomationEvent(row.order_id, "appointment_booked");
+        void import("../automation/automation.service")
+            .then(({ emitEvent }) =>
+                emitEvent({
+                    type: "appointment.booked",
+                    source: "account-pool",
+                    order_id: row.order_id,
+                    dedupe_key: "appt:" + row.id + ":" + nextActual,
+                    payload: { order_id: row.order_id, account_id: row.id, actual_place: nextActual },
+                }),
+            )
+            .catch(() => {});
+    }
+
     return next;
 }
 
