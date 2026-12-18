@@ -480,8 +480,10 @@ async function runActionStep(
                 if (snippet.length < 40) {
                     const stripHtml = (h: string) =>
                         String(h || "")
+                            .replace(/<head[\s\S]*?<\/head>/gi, " ")
                             .replace(/<style[\s\S]*?<\/style>/gi, " ")
                             .replace(/<script[\s\S]*?<\/script>/gi, " ")
+                            .replace(/<!--[\s\S]*?-->/g, " ")
                             .replace(/<[^>]+>/g, " ")
                             .replace(/&nbsp;/gi, " ")
                             .replace(/&amp;/gi, "&")
@@ -505,7 +507,7 @@ async function runActionStep(
                         // ignore body fetch error, proceed with subject
                     }
                 }
-                snippet = snippet.slice(0, 2500);
+                snippet = snippet.slice(0, 8000);
 
                 const VISA_STATUS_MAP: Record<string, string> = {
                     to_embassy: "transferred_to_embassy",
