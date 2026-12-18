@@ -526,16 +526,51 @@ async function runActionStep(
                 let visaStatus: string | null = null;
                 let actualPlace: string | null = null;
                 let note = "";
+
+                // 规则优先：标准 TLS / VFS 预约确认邮件 0ms 提取日期时间与城市，不受 LLM 波动或 token 限制影响
+                const isApptConfirm = /appointment.*confirmed|appointment confirmation/i.test(subject) && !/payment required/i.test(subject);
+                if (isApptConfirm && snippet) {
+                    const dm1 = snippet.match(/(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})/);
+                    const dm2 = snippet.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s+(\d{1,2}:\d{2})/);
+                    const dt = dm1
+                        ? dm1[1]
+                        : dm2
+                          ? `${dm2[3]}-${dm2[2].padStart(2, "0")}-${dm2[1].padStart(2, "0")} ${dm2[4]}`
+                          : "";
+                    const cityMap: Array<[RegExp, string]> = [
+                        [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
+                        [/\bLondon\b|伦敦/i, "伦敦"],
+                        [/\bManchester\b|曼彻斯特/i, "曼彻斯特"],
+                        [/\bBeijing\b|北京/i, "北京"],
+                        [/\bShanghai\b|上海/i, "上海"],
+                        [/\bGuangzhou\b|广州/i, "广州"],
+                        [/\bShenzhen\b|深圳/i, "深圳"],
+                        [/\bChengdu\b|成都/i, "成都"],
+                        [/\bChongqing\b|重庆/i, "重庆"],
+                        [/\bChangsha\b|长沙/i, "长沙"],
+                        [/\bWuhan\b|武汉/i, "武汉"],
+                        [/\bFuzhou\b|福州/i, "福州"],
+                        [/\bJinan\b|济南/i, "济南"],
+                        [/\bShenyang\b|沈阳/i, "沈阳"],
+                        [/\bHangzhou\b|杭州/i, "杭州"],
+                        [/\bNanjing\b|南京/i, "南京"],
+                    ];
+                    const cityHit = cityMap.find(([re]) => re.test(snippet))?.[1] || "";
+                    if (dt) {
+                        actualPlace = cityHit ? `${dt} ${cityHit}` : dt;
+                    }
+                }
+
                 if (isLlmConfigured()) {
                     const prompt = `${pl.ai_prompt || "分析这封签证邮件"}\n\n邮件标题：${subject}\n邮件正文：${snippet || "（无正文）"}\n\n请只返回 JSON：\n{"actual_place": "若邮件确认已约到具体递签时间地点（如 TLScontact Your appointment has been confirmed），提取为 YYYY-MM-DD HH:MM 城市（例 2026-12-28 10:00 爱丁堡），否则 null", "visa_status": "transferred_to_embassy|returned_to_center|awaiting_delivery|completed|null", "alert": "若有预约确认/补件/改期/拒签或重要进展则简短中文总结，否则空字符串"}`;
-                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 300 }).catch(() => "");
+                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 1200 }).catch(() => "");
                     const m = raw.match(/\{[\s\S]*\}/);
                     if (m) {
                         try {
                             const parsed = JSON.parse(m[0]);
                             const mapped = parsed.visa_status ? VISA_STATUS_MAP[String(parsed.visa_status)] : null;
                             if (mapped) visaStatus = mapped;
-                            if (parsed.actual_place && parsed.actual_place !== "null") {
+                            if (!actualPlace && parsed.actual_place && parsed.actual_place !== "null") {
                                 actualPlace = String(parsed.actual_place).trim();
                             }
                             if (parsed.alert) note = String(parsed.alert).trim();
