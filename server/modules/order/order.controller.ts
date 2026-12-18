@@ -134,7 +134,19 @@ async function publicStatus(request: any) {
     return svc.getPublicOrderStatus(orderId);
 }
 
+async function visagoAppointmentWebhook(request: any) {
+    return svc.ingestVisagoAppointmentPdf({
+        ea_order_id: String(request?.ea_order_id || "").trim() || undefined,
+        visago_id: String(request?.visago_id || "").trim() || undefined,
+        filename: String(request?.filename || "appointment.pdf").trim(),
+        pdf_base64: String(request?.pdf_base64 || ""),
+        position: String(request?.position || "").trim() || undefined,
+        city: String(request?.city || "").trim() || undefined,
+        passports: Array.isArray(request?.passports) ? request.passports : [],
+    });
+}
+
 export const orderMount = {
     routes: orderRoutes,
-    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus },
+    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus, visagoAppointmentWebhook },
 };

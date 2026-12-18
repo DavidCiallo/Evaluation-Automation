@@ -120,11 +120,14 @@ export async function planAccounts(orderId: string, platform?: PoolPlatform): Pr
         return listByOrder(orderId);
     }
 
+    // VFS / BLS / ES 支持一邮多单（共享账号），拟定账号时不自动占用新的空邮箱
     let mailbox: Awaited<ReturnType<typeof emailClient.pickFreeMailbox>> = null;
-    try {
-        mailbox = await emailClient.pickFreeMailbox(["icloud.com", "163.com"]);
-    } catch (e: any) {
-        console.error("[account-pool] 取邮箱失败，留空由客服手填:", e?.message || e);
+    if (defaultPlatform === "fv" || defaultPlatform === "tls") {
+        try {
+            mailbox = await emailClient.pickFreeMailbox(["icloud.com", "163.com"]);
+        } catch (e: any) {
+            console.error("[account-pool] 取邮箱失败，留空由客服手填:", e?.message || e);
+        }
     }
 
     const now = Date.now();
@@ -186,8 +189,14 @@ export async function upsertAccount(
     if (!row) throw new Error("账号不存在");
 
     if (patch.email !== undefined) {
-        const dup = await findByEmail(patch.email, id);
-        if (dup) throw new Error(`邮箱 ${patch.email} 已被订单 ${dup.order_id} 的账号占用`);
+        const effectivePlatforms = patch.platforms ?? row.platforms ?? [];
+        const isSharedPlatform =
+            effectivePlatforms.length > 0 &&
+            effectivePlatforms.every((p) => p === "vfs" || p === "bls" || p === "es");
+        if (!isSharedPlatform) {
+            const dup = await findByEmail(patch.email, id);
+            if (dup) throw new Error(`邮箱 ${patch.email} 已被订单 ${dup.order_id} 的账号占用`);
+        }
         const same = patch.email && patch.email === row.email;
         await repo.update(
             { id },

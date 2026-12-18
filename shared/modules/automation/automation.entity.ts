@@ -39,6 +39,7 @@ export type PipelineActionType =
     | "refresh_order_forms"
     | "auto_issue_confirmation"
     | "ai_email_order_update"
+    | "vfs_pdf_match"
     | "add_order_remark"
     | "ai_diagnose_error"
     | "webhook";
@@ -78,6 +79,7 @@ export const EVENT_TYPE_OPTIONS: Array<{ value: AutomationEventType; label: stri
 export const PIPELINE_ACTION_OPTIONS: Array<{ value: PipelineActionType; label: string }> = [
     { value: "refresh_order_forms", label: "刷新关联订单表单进度" },
     { value: "auto_issue_confirmation", label: "自动签发 3 天确认单" },
+    { value: "vfs_pdf_match", label: "解析 VFS 预约信 PDF 并按人名/护照号自动归单" },
     { value: "ai_email_order_update", label: "AI 解析邮件并更新订单/签证状态" },
     { value: "add_order_remark", label: "写入订单备注" },
     { value: "ai_diagnose_error", label: "AI 诊断异常并记录" },

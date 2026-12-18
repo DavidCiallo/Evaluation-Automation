@@ -764,3 +764,251 @@ export async function getPublicOrderStatus(orderId: string) {
         confirmation_links: confirmationLinks,
     };
 }
+
+/** 接收 VisaGo 上传的预约信 PDF：解析 VFS PDF 预约时间/申请人信息，按 ea_order_id 或护照号/姓名精准归单并推进至材料准备 */
+export async function ingestVisagoAppointmentPdf(input: {
+    ea_order_id?: string;
+    visago_id?: string;
+    filename: string;
+    pdf_base64: string;
+    position?: string;
+    city?: string;
+    passports?: Array<{ name_cn?: string; first_name?: string; last_name?: string; passport_number?: string }>;
+}) {
+    const rawB64 = String(input.pdf_base64 || "").replace(/^data:[^;]+;base64,/, "").trim();
+    if (!rawB64) throw "pdf_base64 is required";
+    const buf = Buffer.from(rawB64, "base64");
+    const filename = input.filename || "appointment.pdf";
+
+    const { parseVfsAppointmentPdf } = await import("../../lib/vfs-pdf");
+    const { saveSurveyUpload } = await import("../survey/survey.service");
+    const { emitEvent } = await import("../automation/automation.service");
+    const Repository = (await import("../../lib/repository")).default;
+    const { nanoid } = await import("nanoid");
+
+    const parsed = parseVfsAppointmentPdf(buf);
+    const saved = await saveSurveyUpload(filename, rawB64);
+    const now = Date.now();
+    const accRepo = Repository.instance<any>("AccountPool");
+
+    const normName = (s: string) => s.replace(/[^A-Za-z]+/g, " ").trim().toUpperCase();
+    const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter((o) => !o.cancelled_at && !o.delete_time);
+
+    // 构造待匹配目标列表：优先来自 PDF 解析到的申请人，其次来自 VisaGo 传入的 passports
+    const targets: Array<{
+        order_id?: string;
+        passport_no: string;
+        name_pinyin: string;
+        name_cn: string;
+        appointment_time: string;
+        city: string;
+    }> = [];
+
+    if (parsed.applicants.length > 0) {
+        for (const a of parsed.applicants) {
+            const pMatch = (input.passports || []).find(
+                (p) => String(p.passport_number || "").replace(/\s+/g, "").toUpperCase() === a.passport_no,
+            );
+            targets.push({
+                order_id: input.ea_order_id,
+                passport_no: a.passport_no,
+                name_pinyin: a.name,
+                name_cn: String(pMatch?.name_cn || "").trim(),
+                appointment_time: a.appointment_time || input.position || "",
+                city: parsed.city || input.city || "",
+            });
+        }
+    } else if ((input.passports || []).length > 0) {
+        for (const p of input.passports || []) {
+            targets.push({
+                order_id: input.ea_order_id,
+                passport_no: String(p.passport_number || "").replace(/\s+/g, "").toUpperCase(),
+                name_pinyin: normName(`${p.first_name || ""} ${p.last_name || ""}`),
+                name_cn: String(p.name_cn || "").trim(),
+                appointment_time: input.position || "",
+                city: parsed.city || input.city || "",
+            });
+        }
+    } else if (input.ea_order_id) {
+        targets.push({
+            order_id: input.ea_order_id,
+            passport_no: "",
+            name_pinyin: "",
+            name_cn: "",
+            appointment_time: input.position || "",
+            city: parsed.city || input.city || "",
+        });
+    }
+
+    const matchedOrders: Array<{ order_id: string; order_name: string; actual_place: string; matched_by: string }> = [];
+    const seenOrderIds = new Set<string>();
+
+    for (const t of targets) {
+        let hitOrder: OrderEntity | null = null;
+        let hitCustomerId = "";
+        let matchedBy = "";
+
+        // 1. 优先按 ea_order_id 直达（单人单或直接关联单）
+        if (t.order_id && targets.length === 1) {
+            const direct = activeOrders.find((o) => o.id === t.order_id) || null;
+            if (direct) {
+                hitOrder = direct;
+                matchedBy = "VisaGo 关联订单";
+            }
+        }
+
+        // 2. 按护照号 / 姓名拼音 / 中文名精准匹配
+        if (!hitOrder) {
+            const pNo = t.passport_no;
+            const nPin = normName(t.name_pinyin);
+            const nParts = nPin.split(" ").filter(Boolean);
+            const nRev = nParts.length >= 2 ? [...nParts].reverse().join(" ") : nPin;
+
+            for (const o of activeOrders) {
+                const std = (o.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                for (const f of std.forms || []) {
+                    const fields = f.extraction?.fields || {};
+                    const fp = String(fields.passport_no || "").replace(/\s+/g, "").toUpperCase();
+                    if (pNo && fp && fp === pNo) {
+                        hitOrder = o;
+                        hitCustomerId = f.customer_id;
+                        matchedBy = `护照号 ${pNo}`;
+                        break;
+                    }
+                    const sn = normName(String(fields.surname_pinyin || ""));
+                    const gn = normName(String(fields.givenname_pinyin || ""));
+                    const full1 = [gn, sn].filter(Boolean).join(" ");
+                    const full2 = [sn, gn].filter(Boolean).join(" ");
+                    if (nPin && ((full1 && (full1 === nPin || full1 === nRev)) || (full2 && (full2 === nPin || full2 === nRev)))) {
+                        hitOrder = o;
+                        hitCustomerId = f.customer_id;
+                        matchedBy = `姓名拼音 ${t.name_pinyin}`;
+                        break;
+                    }
+                }
+                if (hitOrder) break;
+                if (t.name_cn) {
+                    const custs = effectiveCustomers(o);
+                    const hitC = custs.find((c) => String(c.name || "").trim() === t.name_cn);
+                    if (hitC) {
+                        hitOrder = o;
+                        hitCustomerId = hitC.id;
+                        matchedBy = `中文姓名 ${t.name_cn}`;
+                        break;
+                    }
+                }
+            }
+        }
+
+        // 兜底：如果仍未按人匹配到，但传了 ea_order_id，归到 ea_order_id
+        if (!hitOrder && t.order_id) {
+            const direct = activeOrders.find((o) => o.id === t.order_id) || null;
+            if (direct) {
+                hitOrder = direct;
+                matchedBy = "VisaGo 关联订单";
+            }
+        }
+
+        if (!hitOrder || seenOrderIds.has(hitOrder.id)) continue;
+        seenOrderIds.add(hitOrder.id);
+
+        const actualPlace = t.appointment_time
+            ? (t.city && !t.appointment_time.includes(t.city) ? `${t.appointment_time} ${t.city}` : t.appointment_time)
+            : (t.city || "已上传预约信");
+
+        const voucher = {
+            file_id: nanoid(8),
+            filename,
+            storage_name: saved.url,
+            content_type: "application/pdf",
+            upload_time: now,
+        };
+
+        const orderAccounts = await accRepo.find({ order_id: hitOrder.id }, { limit: 100 });
+        const centerAcct = orderAccounts.find(
+            (a: any) => !a.archived && (a.platforms || []).some((p: string) => p === "vfs" || p === "tls" || p === "bls" || p === "es"),
+        );
+        const customers = effectiveCustomers(hitOrder);
+        const cust = customers.find((c) => c.id === hitCustomerId) || customers[0];
+
+        if (!centerAcct) {
+            await accRepo.insert({
+                id: nanoid(8),
+                create_time: now,
+                update_time: now,
+                delete_time: null,
+                order_id: hitOrder.id,
+                seq: orderAccounts.length + 1,
+                label: `${cust?.destination || "VFS"} 签证中心`,
+                email: "",
+                mailbox_id: null,
+                mailbox_labels: [],
+                grant_end_time: null,
+                password: "",
+                customer_ids: hitCustomerId ? [hitCustomerId] : customers.map((c) => c.id),
+                platforms: ["vfs"],
+                departure: cust?.departure || "",
+                destination: cust?.destination || "",
+                archived: false,
+                archived_reason: null,
+                fv_numbers: {},
+                tls_links: [],
+                expected_place: "",
+                actual_place: actualPlace,
+                vouchers: [],
+                appointment_vouchers: [voucher],
+                visa_status: "pending",
+                remark: `VisaGo 上传预约信自动同步（${input.visago_id || parsed.group_urn || ""}）`,
+                error: null,
+                task_id: null,
+                registered_time: now,
+                version: 1,
+            });
+        } else {
+            const existingVouchers = centerAcct.appointment_vouchers || [];
+            const nextVouchers = existingVouchers.some((v: any) => v.filename === filename)
+                ? existingVouchers
+                : [...existingVouchers, voucher];
+            await accRepo.update(
+                { id: centerAcct.id },
+                {
+                    actual_place: actualPlace,
+                    appointment_vouchers: nextVouchers,
+                    update_time: now,
+                },
+            );
+        }
+
+        await appendRemark(
+            hitOrder.id,
+            `[VisaGo 预约信同步] 收到上传的预约信 ${filename}（按${matchedBy}匹配），已自动写入预约时间「${actualPlace}」并挂接 PDF`,
+            "auto",
+        ).catch(() => {});
+
+        matchedOrders.push({
+            order_id: hitOrder.id,
+            order_name: hitOrder.order_name || "",
+            actual_place: actualPlace,
+            matched_by: matchedBy,
+        });
+    }
+
+    void emitEvent({
+        type: "visago.appointment_uploaded",
+        source: "visago",
+        order_id: matchedOrders[0]?.order_id || input.ea_order_id || null,
+        payload: {
+            visago_id: input.visago_id || "",
+            filename,
+            pdf_url: saved.url,
+            parsed_applicants: parsed.applicants.length,
+            matched_orders: matchedOrders,
+        },
+    }).catch(() => {});
+
+    return {
+        matched_orders: matchedOrders,
+        parsed_applicants: parsed.applicants.length,
+        pdf_url: saved.url,
+    };
+}

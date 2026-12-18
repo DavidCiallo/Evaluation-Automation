@@ -581,8 +581,8 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "pack-materials": async (order: OrderEntity, _payload: any, ctx: PluginContext) => {
             const fs = await import("fs");
             const path = await import("path");
-            const { buildZip } = await import("../../../lib/mini-zip");
-            const { saveSurveyUpload } = await import("../../survey/survey.service");
+            const { buildZip } = await import("../../../../lib/mini-zip");
+            const { saveSurveyUpload } = await import("../../../survey/survey.service");
 
             const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
             const matMap = std.materials_by_customer || {};
@@ -638,7 +638,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 }
             }
 
-            const { emitEvent } = await import("../../automation/automation.service");
+            const { emitEvent } = await import("../../../automation/automation.service");
             void emitEvent({
                 type: "material.packed",
                 source: "materials",

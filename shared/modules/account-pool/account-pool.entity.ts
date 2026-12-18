@@ -64,10 +64,13 @@ export function isRegistrationDone(account: {
     customer_ids: string[];
     fv_numbers: Record<string, string>;
     tls_links: string[];
+    actual_place?: string;
 }): boolean {
+    if ((account.customer_ids || []).length === 0) return false;
+    // 已有实际预约时间（如 VFS 预约信已自动归单）时，说明账号必然已完成注册，不再因未填共享密码卡在注册填表
+    if (String(account.actual_place || "").trim()) return true;
     if (!String(account.email || "").trim()) return false;
     if (!String(account.password || "").trim()) return false;
-    if ((account.customer_ids || []).length === 0) return false;
     return outputGaps(account, () => "").length === 0;
 }
 

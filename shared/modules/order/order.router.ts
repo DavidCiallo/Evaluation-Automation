@@ -116,4 +116,26 @@ export const orderRoutes = {
             };
         },
     },
+    visagoAppointmentWebhook: {
+        path: "/visago-appointment-webhook",
+        request: {} as {
+            ea_order_id?: string;
+            visago_id?: string;
+            filename: string;
+            pdf_base64: string;
+            position?: string;
+            city?: string;
+            passports?: Array<{ name_cn?: string; first_name?: string; last_name?: string; passport_number?: string }>;
+            auth?: string;
+        },
+        response: {} as {
+            success: boolean;
+            data?: {
+                matched_orders: Array<{ order_id: string; order_name: string; actual_place: string; matched_by: string }>;
+                parsed_applicants: number;
+                pdf_url: string;
+            };
+            message?: string;
+        },
+    },
 } as const;

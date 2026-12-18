@@ -33,6 +33,18 @@ const BUILTIN_PIPELINES: Array<Omit<AutomationPipelineEntity, "create_time" | "u
         actions: [{ type: "refresh_order_forms" }, { type: "auto_issue_confirmation" }],
     },
     {
+        id: "builtin_vfs_appointment_pdf",
+        name: "VFS 预约确认信 PDF → 按人名/护照号自动精准归单",
+        description: "支持一邮多单（共享 VFS 账号）：收到 VFS Appointment Confirmation 邮件后自动下载 PDF 附件，提取申请人姓名、护照号与预约时间，精准匹配到对应客户订单并写入预约时间与预约信凭证。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "email.received",
+        match_keyword: "Appointment Confirmation",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "vfs_pdf_match" }],
+    },
+    {
         id: "builtin_email_ai_update",
         name: "新邮件到达 → AI 识别预约/签证状态并更新订单",
         description: "每 2 分钟自动捕获 Email-Typer 新邮件，通过收件邮箱定位办签账号与订单，调用 AI 识别预约确认/移交使馆/返回中心/等待自取/补件异常并自动更新。",
@@ -284,6 +296,171 @@ async function runActionStep(
                     issued += res.created;
                 }
                 return { ...base, status: issued > 0 ? "ok" : "skipped", detail: issued > 0 ? `自动签发 ${issued} 份 3 天确认单` : "无需新签发确认单" };
+            }
+
+            case "vfs_pdf_match": {
+                const emailId = String(ev.payload?.email_id || "").trim();
+                const fromAddr = String(ev.payload?.from || "").toLowerCase();
+                const toRaw = String(ev.payload?.to || "");
+                const firstTo = toRaw.split(/[,;\s]+/).map((s) => s.trim()).find((s) => s.includes("@")) || "";
+                if (!emailId) return { ...base, status: "skipped", detail: "缺少 email_id" };
+                if (fromAddr && !fromAddr.includes("vfsglobal") && !fromAddr.includes("vfs")) {
+                    return { ...base, status: "skipped", detail: `非 VFS 发件人（${fromAddr}）` };
+                }
+
+                const detail = await emailClient.getEmailDetail(emailId);
+                const atts = Array.isArray(detail?.attachments) ? detail!.attachments : [];
+                const pdfIndices = atts
+                    .map((a: any, idx: number) => ({ idx, filename: String(a?.filename || ""), ct: String(a?.contentType || "") }))
+                    .filter((x) => x.filename.toLowerCase().endsWith(".pdf") || x.ct.toLowerCase().includes("pdf"));
+                if (pdfIndices.length === 0) {
+                    return { ...base, status: "skipped", detail: "邮件不含 PDF 预约信附件" };
+                }
+
+                const { parseVfsAppointmentPdf } = await import("../../lib/vfs-pdf");
+                const { saveSurveyUpload } = await import("../survey/survey.service");
+                const { appendRemark } = await import("../order/order.service");
+
+                const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter((o) => !o.cancelled_at && !o.delete_time);
+                const normName = (s: string) => s.replace(/[^A-Za-z]+/g, " ").trim().toUpperCase();
+
+                const matchedLogs: string[] = [];
+                let parsedApplicants = 0;
+
+                for (const pdfMeta of pdfIndices) {
+                    const dl = await emailClient.downloadAttachment(emailId, pdfMeta.idx);
+                    const parsed = parseVfsAppointmentPdf(dl.buffer);
+                    if (parsed.applicants.length === 0) continue;
+                    parsedApplicants += parsed.applicants.length;
+
+                    const savedPdf = await saveSurveyUpload(pdfMeta.filename || dl.filename || "vfs_appointment.pdf", dl.buffer.toString("base64"));
+
+                    for (const app of parsed.applicants) {
+                        const targetPassport = app.passport_no.replace(/\s+/g, "").toUpperCase();
+                        const targetName = normName(app.name);
+                        const targetParts = targetName.split(" ").filter(Boolean);
+                        const targetReversed = targetParts.length >= 2 ? [...targetParts].reverse().join(" ") : targetName;
+
+                        let hitOrder: OrderEntity | null = null;
+                        let hitCustomerId = "";
+                        let matchedBy = "";
+
+                        for (const o of activeOrders) {
+                            const std = (o.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                            const forms = std.forms || [];
+                            for (const f of forms) {
+                                const fields = f.extraction?.fields || {};
+                                const fp = String(fields.passport_no || "").replace(/\s+/g, "").toUpperCase();
+                                if (targetPassport && fp && fp === targetPassport) {
+                                    hitOrder = o;
+                                    hitCustomerId = f.customer_id;
+                                    matchedBy = `护照号 ${targetPassport}`;
+                                    break;
+                                }
+                                const sn = normName(String(fields.surname_pinyin || ""));
+                                const gn = normName(String(fields.givenname_pinyin || ""));
+                                const full1 = [gn, sn].filter(Boolean).join(" ");
+                                const full2 = [sn, gn].filter(Boolean).join(" ");
+                                if (targetName && ((full1 && (full1 === targetName || full1 === targetReversed)) || (full2 && (full2 === targetName || full2 === targetReversed)))) {
+                                    hitOrder = o;
+                                    hitCustomerId = f.customer_id;
+                                    matchedBy = `姓名拼音 ${app.name}`;
+                                    break;
+                                }
+                            }
+                            if (hitOrder) break;
+                        }
+
+                        if (!hitOrder) {
+                            matchedLogs.push(`${app.name}(${targetPassport}) 未匹配到在办订单`);
+                            continue;
+                        }
+
+                        const actualPlace = parsed.city ? `${app.appointment_time} ${parsed.city}` : app.appointment_time;
+                        const orderAccounts = await accountPoolRepo.find({ order_id: hitOrder.id }, { limit: 100 });
+                        let vfsAcct = orderAccounts.find((a) => !a.archived && (a.platforms || []).includes("vfs"));
+                        const customers = effectiveCustomers(hitOrder);
+                        const cust = customers.find((c) => c.id === hitCustomerId) || customers[0];
+
+                        const voucher = {
+                            file_id: nanoid(8),
+                            filename: pdfMeta.filename || savedPdf.filename,
+                            storage_name: savedPdf.url,
+                            content_type: "application/pdf",
+                            upload_time: now,
+                        };
+
+                        if (!vfsAcct) {
+                            vfsAcct = {
+                                id: nanoid(8),
+                                create_time: now,
+                                update_time: now,
+                                delete_time: null,
+                                order_id: hitOrder.id,
+                                seq: orderAccounts.length + 1,
+                                label: `${cust?.destination || "VFS"} 共享账号`,
+                                email: firstTo,
+                                mailbox_id: null,
+                                mailbox_labels: [],
+                                grant_end_time: null,
+                                password: "",
+                                customer_ids: hitCustomerId ? [hitCustomerId] : customers.map((c) => c.id),
+                                platforms: ["vfs"],
+                                departure: cust?.departure || "",
+                                destination: cust?.destination || "",
+                                archived: false,
+                                archived_reason: null,
+                                fv_numbers: {},
+                                tls_links: [],
+                                expected_place: "",
+                                actual_place: actualPlace,
+                                vouchers: [],
+                                appointment_vouchers: [voucher],
+                                visa_status: "pending",
+                                remark: `VFS 预约信自动归单（${app.reference_number || parsed.group_urn}）`,
+                                error: null,
+                                task_id: null,
+                                registered_time: now,
+                                version: 1,
+                            };
+                            await accountPoolRepo.insert(vfsAcct);
+                        } else {
+                            const existingVouchers = vfsAcct.appointment_vouchers || [];
+                            const nextVouchers = existingVouchers.some((v) => v.filename === voucher.filename)
+                                ? existingVouchers
+                                : [...existingVouchers, voucher];
+                            const nextCids = hitCustomerId && !(vfsAcct.customer_ids || []).includes(hitCustomerId)
+                                ? [...(vfsAcct.customer_ids || []), hitCustomerId]
+                                : (vfsAcct.customer_ids || []);
+                            await accountPoolRepo.update(
+                                { id: vfsAcct.id },
+                                {
+                                    email: vfsAcct.email || firstTo,
+                                    customer_ids: nextCids,
+                                    actual_place: actualPlace,
+                                    appointment_vouchers: nextVouchers,
+                                    update_time: now,
+                                },
+                            );
+                        }
+
+                        await appendRemark(
+                            hitOrder.id,
+                            `[VFS 自动归单] 共享邮箱 ${firstTo || toRaw} 收到预约信 ${voucher.filename}，按${matchedBy}匹配成功，已自动填入预约时间「${actualPlace}」并挂接预约信 PDF`,
+                            "auto",
+                        ).catch(() => {});
+                        matchedLogs.push(`${app.name} → 订单 #${hitOrder.id} (${actualPlace})`);
+                    }
+                }
+
+                if (parsedApplicants === 0) {
+                    return { ...base, status: "skipped", detail: "PDF 未提取到 VFS 申请人预约信息" };
+                }
+                return {
+                    ...base,
+                    status: matchedLogs.some((l) => l.includes("→ 订单")) ? "ok" : "skipped",
+                    detail: matchedLogs.join("；"),
+                };
             }
 
             case "ai_email_order_update": {
