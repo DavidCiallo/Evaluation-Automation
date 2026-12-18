@@ -26,7 +26,13 @@ export interface NamailMailItem {
 export interface NamailMailDetail extends NamailMailItem {
     text: string;
     html: string;
-    attachments: Array<{ filename: string; contentType?: string; size?: number }>;
+    attachments: Array<{
+        filename: string;
+        contentType?: string;
+        size?: number;
+        id?: string | number;
+        content?: string;
+    }>;
 }
 
 export function cleanNamailAddress(account: string): string {
@@ -153,6 +159,57 @@ class NamailClient {
             html: String(m.html || m.htmlBody || m.bodyHtml || ""),
             attachments: Array.isArray(m.attachments) ? m.attachments : [],
         };
+    }
+
+    async downloadAttachment(
+        account: string,
+        mailId: number | string,
+        attachmentNameOrIdx: string | number,
+    ): Promise<{ buffer: Buffer; filename: string; contentType: string } | null> {
+        const encAccount = encodeURIComponent(account);
+        const encId = encodeURIComponent(String(mailId));
+        const encAtt = encodeURIComponent(String(attachmentNameOrIdx));
+        const candidatePaths = [
+            `/api/mail/${encAccount}/${encId}/attachment/${encAtt}`,
+            `/api/mail/${encAccount}/${encId}/attachments/${encAtt}`,
+        ];
+        try {
+            let tok = await this.login(false);
+            for (const path of candidatePaths) {
+                let res = await fetch(`${this.baseUrl()}${path}`, {
+                    method: "GET",
+                    headers: { Authorization: `Bearer ${tok}` },
+                    signal: AbortSignal.timeout(20_000),
+                });
+                if (res.status === 401) {
+                    tok = await this.login(true);
+                    res = await fetch(`${this.baseUrl()}${path}`, {
+                        method: "GET",
+                        headers: { Authorization: `Bearer ${tok}` },
+                        signal: AbortSignal.timeout(20_000),
+                    });
+                }
+                if (!res.ok) continue;
+                const ct = String(res.headers.get("content-type") || "application/octet-stream");
+                // 避免把错误页 HTML 或 JSON 错误对象误当成附件
+                if (ct.includes("text/html") || ct.includes("application/json")) continue;
+                const ab = await res.arrayBuffer();
+                if (!ab || ab.byteLength === 0) continue;
+                const cd = String(res.headers.get("content-disposition") || "");
+                const fnMatch = cd.match(/filename\*?=(?:UTF-8''|")?([^";\r\n]+)/i);
+                const filename = fnMatch
+                    ? decodeURIComponent(fnMatch[1].replace(/"/g, "").trim())
+                    : String(attachmentNameOrIdx);
+                return {
+                    buffer: Buffer.from(ab),
+                    filename,
+                    contentType: ct,
+                };
+            }
+        } catch {
+            // Namail 附件接口不可用或网络异常时静默回退
+        }
+        return null;
     }
 }
 

@@ -402,6 +402,9 @@ export async function submitByToken(
 // ---------- 后台定时同步待签确认单（读路径不再同步发外网 HTTP） ----------
 
 const CONFIRM_SYNC_INTERVAL_MS = 3 * 60 * 1000;
+const AUTO_EXPIRE_MS = DEADLINE_DAYS * 24 * 60 * 60 * 1000;
+const AUTO_EXPIRE_REASON = "超过 3 天未签署自动过期";
+const AUTO_EXPIRE_CAP_REMARK = "【确认单提醒】已连续 2 次过期未签，请人工跟进客户";
 let confirmSyncTimer: ReturnType<typeof setInterval> | null = null;
 let confirmSyncRunning = false;
 
@@ -422,6 +425,77 @@ export async function syncAllPendingConfirmations(): Promise<number> {
             for (const oid of touchedOrderIds) void emitAllSignedIfReady(oid);
             console.log(`[confirmation-sync] synced ${refreshed} signed confirmation(s)`);
         }
+
+        // 超过 3 天未签署的待签确认单自动过期，最多自动重签 1 次（累计 2 次过期则停发并备注提醒人工跟进）
+        const now = Date.now();
+        const expiredByOrder = new Map<string, Set<string>>();
+        for (const e of pending) {
+            if (e.status !== "pending") continue;
+            const expiresAt = (e as any).expires_at;
+            const isExpired =
+                typeof expiresAt === "number" && expiresAt > 0
+                    ? now > expiresAt
+                    : now - e.create_time > AUTO_EXPIRE_MS;
+            if (!isExpired) continue;
+
+            if (e.external_ref) {
+                await deleteContractSheet(e.external_ref).catch(() => {});
+            }
+            const patched = await repo.atomicPatch({ id: e.id }, (row) => {
+                if (!row || row.status !== "pending") return null;
+                return {
+                    status: "revoked",
+                    revoked_time: now,
+                    revoked_by: "system",
+                    revoked_reason: AUTO_EXPIRE_REASON,
+                    version: row.version + 1,
+                };
+            });
+            if (patched) {
+                e.status = "revoked";
+                e.revoked_time = now;
+                e.revoked_reason = AUTO_EXPIRE_REASON;
+                const set = expiredByOrder.get(e.order_id) || new Set<string>();
+                set.add(e.customer_id);
+                expiredByOrder.set(e.order_id, set);
+            }
+        }
+
+        if (expiredByOrder.size > 0) {
+            const { appendRemark } = await import("../order/order.service");
+            for (const [orderId, expiredCids] of expiredByOrder.entries()) {
+                const allForOrder = await repo.find({ order_id: orderId });
+                const reissueCids: string[] = [];
+                let hitCap = false;
+                for (const cid of expiredCids) {
+                    const expiredCount = allForOrder.filter(
+                        (r) => r.customer_id === cid && r.status === "revoked" && r.revoked_reason === AUTO_EXPIRE_REASON,
+                    ).length;
+                    if (expiredCount < 2) {
+                        reissueCids.push(cid);
+                    } else {
+                        hitCap = true;
+                    }
+                }
+                if (reissueCids.length > 0) {
+                    try {
+                        await issueForOrder(orderId, reissueCids);
+                    } catch (err) {
+                        console.error(`[confirmation-sync] auto-reissue failed for order ${orderId}:`, err);
+                    }
+                }
+                if (hitCap) {
+                    const order = await orderRepo.findOne({ id: orderId }).catch(() => null);
+                    const alreadyReminded = (order?.remarks || []).some((r) =>
+                        String(r.content || "").includes(AUTO_EXPIRE_CAP_REMARK),
+                    );
+                    if (order && !alreadyReminded) {
+                        await appendRemark(orderId, AUTO_EXPIRE_CAP_REMARK, "auto").catch(() => {});
+                    }
+                }
+            }
+        }
+
         return refreshed;
     } finally {
         confirmSyncRunning = false;

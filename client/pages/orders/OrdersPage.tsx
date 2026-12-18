@@ -17,7 +17,7 @@ import { getAuth } from "@/client/methods/auth"
 import type { OrderDTO } from "../../../shared/modules/order/order.entity"
 import { AGENT_OPTIONS } from "../../../shared/modules/case/case.entity"
 import { VISA_TYPES } from "../../../shared/modules/order/visa"
-import { ORDER_STAGES } from "../../../shared/modules/order/stage"
+import { ORDER_STAGES, type OrderStageId } from "../../../shared/modules/order/stage"
 import { OrderStageBar, fmtDuration, fmtStamp, timeScaleMsPerPercent } from "./StageBar"
 import { ensureClientPluginsRegistered } from "./plugins/index"
 import { getEnabledClientOrderPlugins } from "./plugin-registry"
@@ -30,6 +30,13 @@ const STATUS_TABS: Array<{ key: string; label: string }> = [
     { key: "active", label: "在办" },
     { key: "cancelled", label: "已取消" },
     { key: "all", label: "全部" },
+]
+
+const BOTTLENECK_FILTERS: Array<{ id: OrderStageId; label: string }> = [
+    { id: "form_collection", label: "待填表" },
+    { id: "info_confirmation", label: "待回签" },
+    { id: "appointment", label: "待约号" },
+    { id: "materials", label: "待齐材料" },
 ]
 
 type ViewMode = "card" | "stage" | "time"
@@ -78,6 +85,66 @@ function saveFilters(f: SavedFilters) {
 
 function stageLabelOf(o: OrderDTO): string | null {
     return (o.stages || []).find((s) => s.state === "ready")?.label || null
+}
+
+function parseDateFromPlace(text: string): number | null {
+    const m = text.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/)
+    if (!m) return null
+    const y = Number(m[1])
+    const mo = Number(m[2])
+    const d = Number(m[3])
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
+    const dt = new Date(y, mo - 1, d)
+    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null
+    return dt.getTime()
+}
+
+function orderUrgency(o: OrderDTO): { label: string; severe: boolean } | null {
+    if (o.cancelled_at || o.stages_done) return null
+    const std = (o.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData
+    const matStage = (o.stages || []).find((s) => s.id === "materials")
+    const materialsDone = matStage
+        ? matStage.state === "done" || matStage.state === "skipped"
+        : Boolean(std.materials_ready_at)
+
+    if (!materialsDone) {
+        const placeTexts: string[] = []
+        if (typeof (o as any).actual_place === "string") placeTexts.push((o as any).actual_place)
+        if (Array.isArray((o as any).accounts)) {
+            for (const a of (o as any).accounts) {
+                if (typeof a?.actual_place === "string") placeTexts.push(a.actual_place)
+            }
+        }
+        const apptStage = (o.stages || []).find((s) => s.id === "appointment")
+        if (apptStage) {
+            for (const r of apptStage.requirements || []) {
+                if (r.detail) placeTexts.push(r.detail)
+            }
+        }
+        const now = new Date()
+        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+        let minDays: number | null = null
+        for (const text of placeTexts) {
+            const ts = parseDateFromPlace(text)
+            if (ts == null) continue
+            const diffDays = Math.round((ts - todayStart) / 86400_000)
+            if (diffDays >= 0 && diffDays <= 5) {
+                if (minDays === null || diffDays < minDays) minDays = diffDays
+            }
+        }
+        if (minDays !== null) {
+            return {
+                label: minDays === 0 ? "今日递签·材料未齐" : `距递签 ${minDays} 天·材料未齐`,
+                severe: minDays <= 2,
+            }
+        }
+    }
+
+    const hasSla = (o.remarks || []).some((r) => (r.content || "").includes("[SLA 预警"))
+    if (hasSla) {
+        return { label: "SLA 预警", severe: true }
+    }
+    return null
 }
 
 function orderDepartureCountry(o: OrderDTO): string {
@@ -229,6 +296,15 @@ export function OrdersPage() {
     const stageOptions = useMemo(() => ORDER_STAGES.map((s) => ({ value: s.id, label: s.label })), [])
     const clientPlugins = useMemo(() => getEnabledClientOrderPlugins(), [])
     const timeScale = useMemo(() => timeScaleMsPerPercent(orders), [orders])
+    const bottleneckCounts = useMemo(() => {
+        const counts: Record<string, number> = {}
+        for (const o of orders) {
+            if (o.cancelled_at || o.stages_done) continue
+            const cur = o.current_stage || (o.stages || []).find((s) => s.state === "ready")?.id
+            if (cur) counts[cur] = (counts[cur] || 0) + 1
+        }
+        return counts
+    }, [orders])
 
     return (
         <div className="space-y-6">
@@ -249,6 +325,31 @@ export function OrdersPage() {
                                 {t.label}
                             </Badge>
                         ))}
+                        <span className="bg-border mx-1 h-4 w-px" />
+                        {BOTTLENECK_FILTERS.map((b) => {
+                            const active = stages.length === 1 && stages[0] === b.id
+                            const cnt = bottleneckCounts[b.id] || 0
+                            return (
+                                <Badge
+                                    key={b.id}
+                                    variant={active ? "default" : "outline"}
+                                    className={`cursor-pointer transition ${active ? "" : "hover:bg-muted"}`}
+                                    onClick={() => {
+                                        if (active) {
+                                            setStages([])
+                                            setPage(1)
+                                        } else {
+                                            setStages([b.id])
+                                            setPage(1)
+                                            if (view !== "stage") setView("stage")
+                                        }
+                                    }}
+                                >
+                                    {b.label}
+                                    {cnt > 0 ? ` (${cnt})` : ""}
+                                </Badge>
+                            )
+                        })}
                         <Input
                             placeholder="按订单名称/客户筛选"
                             className="ml-auto w-56"
@@ -325,6 +426,7 @@ export function OrdersPage() {
                         <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
                             {orders.map((o) => {
                                 const countries = orderTargetCountries(o)
+                                const urgency = orderUrgency(o)
                                 return (
                                 <Link
                                     key={o.id}
@@ -340,6 +442,17 @@ export function OrdersPage() {
                                                 {countries.map((c) => (
                                                     <CountryFlag key={c} place={c} size="xs" />
                                                 ))}
+                                            </span>
+                                        )}
+                                        {urgency && (
+                                            <span
+                                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                                                    urgency.severe
+                                                        ? "border-destructive/60 bg-destructive/10 text-destructive"
+                                                        : "border-amber-500/60 bg-amber-500/10 text-amber-600"
+                                                }`}
+                                            >
+                                                {urgency.label}
                                             </span>
                                         )}
                                         {o.stages_done && (
@@ -366,6 +479,7 @@ export function OrdersPage() {
                         <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
                             {orders.map((o) => {
                                 const countries = orderTargetCountries(o)
+                                const urgency = orderUrgency(o)
                                 return (
                                 <Link
                                     key={o.id}
@@ -381,6 +495,17 @@ export function OrdersPage() {
                                                 {countries.map((c) => (
                                                     <CountryFlag key={c} place={c} size="xs" />
                                                 ))}
+                                            </span>
+                                        )}
+                                        {urgency && (
+                                            <span
+                                                className={`shrink-0 rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                                                    urgency.severe
+                                                        ? "border-destructive/60 bg-destructive/10 text-destructive"
+                                                        : "border-amber-500/60 bg-amber-500/10 text-amber-600"
+                                                }`}
+                                            >
+                                                {urgency.label}
                                             </span>
                                         )}
                                         <span className="text-muted-foreground ml-auto shrink-0 text-xs">
@@ -407,6 +532,7 @@ export function OrdersPage() {
                             {orders.map((o) => {
                                 const depCountry = orderDepartureCountry(o)
                                 const countries = orderTargetCountries(o)
+                                const urgency = orderUrgency(o)
                                 return (
                                 <Link key={o.id} to={`/orders/${o.id}`}>
                                     <Card className="hover:border-primary/50 hover:shadow-md h-full cursor-pointer transition">
@@ -455,6 +581,17 @@ export function OrdersPage() {
                                                 </div>
                                             )}
                                             <div className="flex flex-wrap gap-1">
+                                                {urgency && (
+                                                    <span
+                                                        className={`rounded-md border px-1.5 py-0.5 text-[11px] font-medium ${
+                                                            urgency.severe
+                                                                ? "border-destructive/60 bg-destructive/10 text-destructive"
+                                                                : "border-amber-500/60 bg-amber-500/10 text-amber-600"
+                                                        }`}
+                                                    >
+                                                        {urgency.label}
+                                                    </span>
+                                                )}
                                                 {clientPlugins.map((p) =>
                                                     p.CardBadge ? <p.CardBadge key={p.manifest.id} order={o} /> : null,
                                                 )}

@@ -187,6 +187,174 @@ ${remarks}
     return { content, filename: `contract_${order.id}.md` };
 }
 
+/**
+ * 为订单中尚未绑定已提交表单的客户，自动检索并绑定已存在的内置简表（Survey）或麦客表单（MikeCRM）提交。
+ * - 内置简表优先（即使未配置 MikeCRM 也能正常工作）
+ * - 绑定后自动刷新字段识别结果，并异步触发 `survey.submitted` 自动化事件（非致命）
+ */
+export async function autoBindExistingForms(
+    orderId: string,
+    opts?: { onlyMissing?: boolean; ctx?: PluginContext },
+): Promise<{ bound: FormAssignment[]; skipped: string[]; reason?: string }> {
+    const orderRepo: Repository<OrderEntity> = Repository.instance("Order");
+    const order = await orderRepo.findOne({ id: orderId });
+    if (!order || order.cancelled_at || order.delete_time) {
+        return { bound: [], skipped: [], reason: "order_not_found" };
+    }
+
+    const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+    const forms = std.forms || [];
+    const customers = effectiveCustomers(order);
+    if (customers.length === 0) {
+        return { bound: [], skipped: [], reason: "no_customers" };
+    }
+
+    const onlyMissing = opts?.onlyMissing !== false;
+    const boundCustomerIds = new Set(
+        forms.filter((f) => f.status === "completed").map((f) => f.customer_id),
+    );
+    const existingItemIds = new Set(
+        forms.map((f) => f.item_id).filter((id): id is string => Boolean(id)),
+    );
+
+    const surveySvc = await import("../../../survey/survey.service");
+    let surveyFormNames: string[] = [];
+    try {
+        const briefs = await surveySvc.getFormBriefList();
+        surveyFormNames = briefs.filter((b) => (b.records_num || 0) > 0).map((b) => b.form_name);
+    } catch {
+        surveyFormNames = [];
+    }
+
+    const { mikeClient } = await import("../../../../lib/mike-client");
+    const mikeConfigured = mikeClient.isConfigured();
+
+    const added: FormAssignment[] = [];
+    const skipped: string[] = [];
+
+    for (const c of customers) {
+        const name = (c.name || "").trim();
+        if (!name) continue;
+        if (onlyMissing && boundCustomerIds.has(c.id)) {
+            skipped.push(name);
+            continue;
+        }
+
+        // 1. 优先搜索内置简表提交（包含本地直填及已同步的麦客记录）
+        let surveyHit: { form_name: string; item_id: string; code: string; name: string; submit_time: number } | null = null;
+        for (const formName of surveyFormNames) {
+            try {
+                const hits = await surveySvc.searchByName(formName, name);
+                const candidate = hits.find((h) => h.item_id && !existingItemIds.has(h.item_id));
+                if (candidate && (!surveyHit || candidate.submit_time > surveyHit.submit_time)) {
+                    surveyHit = { form_name: formName, ...candidate };
+                }
+            } catch {
+                // ignore single form lookup failure
+            }
+        }
+
+        if (surveyHit) {
+            added.push({
+                id: nanoid(8),
+                form_name: surveyHit.form_name,
+                form_url: surveySvc.buildFillUrl(surveyHit.item_id, surveyHit.code),
+                customer_id: c.id,
+                status: "completed",
+                provider: "survey",
+                item_id: surveyHit.item_id,
+                code: surveyHit.code,
+                completed_time: surveyHit.submit_time || undefined,
+                bound_time: Date.now(),
+                matched_name: surveyHit.name || null,
+            });
+            boundCustomerIds.add(c.id);
+            existingItemIds.add(surveyHit.item_id);
+            continue;
+        }
+
+        // 2. 若配置了 MikeCRM，再从麦客实时检索
+        if (mikeConfigured) {
+            let mikeHit: any = null;
+            try {
+                const hits = await mikeClient.findSubmissionsByNameAnyForm(name);
+                mikeHit = hits.find((h: any) => h?.key && !existingItemIds.has(String(h.key))) || null;
+            } catch {
+                mikeHit = null;
+            }
+            if (mikeHit) {
+                added.push({
+                    id: nanoid(8),
+                    form_name: mikeHit.form_name || "",
+                    form_url: "",
+                    customer_id: c.id,
+                    status: "completed",
+                    provider: "mike",
+                    item_id: mikeHit.key,
+                    completed_time: mikeHit.submit_time || undefined,
+                    bound_time: Date.now(),
+                    matched_name: mikeHit.submitter_name || null,
+                });
+                boundCustomerIds.add(c.id);
+                existingItemIds.add(String(mikeHit.key));
+                continue;
+            }
+        }
+
+        skipped.push(name);
+    }
+
+    const persistForms = async (nextForms: FormAssignment[]) => {
+        if (opts?.ctx) {
+            await opts.ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: nextForms });
+        } else {
+            const latest = await orderRepo.findOne({ id: orderId });
+            if (!latest) return;
+            const latestStd = (latest.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            await orderRepo.update(
+                { id: orderId },
+                {
+                    data: { ...(latest.data || {}), [STANDARD_PLUGIN_ID]: { ...latestStd, forms: nextForms } },
+                    version: (latest.version || 1) + 1,
+                },
+            );
+        }
+    };
+
+    if (added.length > 0) {
+        const merged = [...forms, ...added];
+        await persistForms(merged);
+        for (const a of added) {
+            if (a.provider === "mike" && a.item_id) {
+                await claimSubmission(a.item_id, a.id).catch(() => {});
+            }
+        }
+        const { forms: checked } = await refreshFormExtractions(customers, merged);
+        await persistForms(checked);
+
+        try {
+            const { emitEvent } = await import("../../../automation/automation.service");
+            for (const a of added) {
+                if (a.item_id) {
+                    await emitEvent({
+                        type: "survey.submitted",
+                        source: "survey",
+                        order_id: orderId,
+                        payload: { item_id: a.item_id, order_id: orderId, customer_id: a.customer_id, provider: a.provider },
+                    }).catch(() => {});
+                }
+            }
+        } catch {
+            // non-fatal
+        }
+    } else if (forms.some((f) => f.status === "completed" && (!f.extraction || f.extraction.error))) {
+        const { forms: checked } = await refreshFormExtractions(customers, forms);
+        await persistForms(checked);
+    }
+
+    return { bound: added, skipped };
+}
+
 export const standardOrderPlugin: ServerOrderPlugin = {
     manifest: standardManifest,
 
@@ -237,6 +405,10 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 const orderRepo: Repository<OrderEntity> = Repository.instance("Order");
                 await orderRepo.update({ id: order.id }, { order_name: next.order_name });
             }
+            // 保存客户名单后立刻尝试自动匹配并绑定已有表单（非致命）
+            await autoBindExistingForms(order.id, { ctx }).catch((err) => {
+                console.warn(`[edit-order-info] autoBindExistingForms(${order.id}) failed:`, err);
+            });
             return { draft: next };
         },
 
@@ -372,60 +544,10 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         },
 
         "auto-bind-mike": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
-            const { mikeClient } = await import("../../../../lib/mike-client");
-            if (!mikeClient.isConfigured()) return { bound: [], skipped: [], reason: "not_configured" };
-
-            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-            const forms = std.forms || [];
-            const customers = std.draft?.customers || std.confirmed?.customers || [];
-            if (customers.length === 0) return { bound: [], skipped: [], reason: "no_customers" };
-
-            const onlyMissing = payload?.only_missing !== false;
-            const boundIds = new Set(
-                forms.filter((f) => f.provider === "mike").map((f) => f.customer_id),
-            );
-
-            const added: FormAssignment[] = [];
-            const skipped: string[] = [];
-            for (const c of customers) {
-                const name = (c.name || "").trim();
-                if (!name) continue;
-                if (onlyMissing && boundIds.has(c.id)) { skipped.push(name); continue; }
-                let hit: any = null;
-                try {
-                    hit = (await mikeClient.findSubmissionsByNameAnyForm(name))[0] || null;
-                } catch {
-                    continue;
-                }
-                if (!hit) { skipped.push(name); continue; }
-                if (forms.some((f) => f.provider === "mike" && f.item_id === hit.key)) continue;
-                added.push({
-                    id: nanoid(8),
-                    form_name: hit.form_name || "",
-                    form_url: "",
-                    customer_id: c.id,
-                    status: "completed",
-                    provider: "mike",
-                    item_id: hit.key,
-                    completed_time: hit.submit_time || undefined,
-                    bound_time: Date.now(),
-                    matched_name: hit.submitter_name || null,
-                });
-                boundIds.add(c.id);
-            }
-
-            if (added.length > 0) {
-                await ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: [...forms, ...added] });
-                for (const a of added) {
-                    if (a.item_id) await claimSubmission(a.item_id, a.id).catch(() => {});
-                }
-                const { forms: checked } = await refreshFormExtractions(customers, [...forms, ...added]);
-                await ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: checked });
-            } else if (forms.some((f) => f.status === "completed" && (!f.extraction || f.extraction.error))) {
-                const { forms: checked } = await refreshFormExtractions(customers, forms);
-                await ctx.setPluginData(STANDARD_PLUGIN_ID, { forms: checked });
-            }
-            return { bound: added, skipped };
+            return autoBindExistingForms(order.id, {
+                onlyMissing: payload?.only_missing !== false,
+                ctx,
+            });
         },
 
         "list-forms": async () => {            const { forms, errors } = await listAllForms();
@@ -640,9 +762,60 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 }
             }
 
-            if (changed) {
+            // 若存在多条并行国家轨道且已有活跃账号出号（actual_place），标注胜出轨道并追加去重备注（不自动归档/关闭其他轨道）
+            const tracks = Array.isArray(std.country_tracks) ? std.country_tracks.map((t) => ({ ...t })) : [];
+            const activeTracks = tracks.filter((t) => (t.status as string) === "active" || t.status !== "archived");
+            let tracksChanged = false;
+            if (activeTracks.length > 1) {
+                const bookedAccounts = activeAccounts.filter((a: any) => String(a.actual_place || "").trim());
+                const existingRemarks = Array.isArray(order.remarks) ? [...order.remarks] : [];
+                for (const acc of bookedAccounts) {
+                    const actualPlace = String(acc.actual_place || "").trim();
+                    if (!actualPlace) continue;
+                    const accCountry = String(acc.destination_country || acc.destination || acc.country || "").trim();
+                    const accPlatforms: string[] = Array.isArray(acc.platforms)
+                        ? acc.platforms.map((p: any) => String(p).toLowerCase())
+                        : [];
+
+                    const winningTrack = activeTracks.find((t) => {
+                        const tc = String(t.country || "").trim();
+                        const tvt = String(t.visa_type || "").trim().toLowerCase();
+                        if (accCountry) {
+                            if (tc === accCountry || tc.toLowerCase() === accCountry.toLowerCase()) return true;
+                            if (tvt && tvt === accCountry.toLowerCase()) return true;
+                            if (tc && (accCountry.includes(tc) || tc.includes(accCountry))) return true;
+                        }
+                        if (!accCountry && accPlatforms.length > 0 && Array.isArray(t.platforms)) {
+                            const tPlats = t.platforms.map((p) => String(p).toLowerCase());
+                            if (accPlatforms.some((p) => tPlats.includes(p))) return true;
+                        }
+                        return false;
+                    });
+
+                    if (winningTrack) {
+                        const tag = `已出号：${actualPlace}`;
+                        const curNote = String(winningTrack.note || "").trim();
+                        if (!curNote.includes(tag)) {
+                            winningTrack.note = curNote ? `${curNote}；${tag}` : tag;
+                            winningTrack.updated_time = now;
+                            tracksChanged = true;
+                        }
+                        const remarkText = `【并行出号】${winningTrack.country} ${tag}（其余并行轨道保持活跃，未自动关闭）`;
+                        const hasRemark = existingRemarks.some(
+                            (r) => String(r?.content || "").includes("【并行出号】") && String(r?.content || "").includes(actualPlace),
+                        );
+                        if (!hasRemark) {
+                            await ctx.appendRemark(remarkText, "auto");
+                            existingRemarks.push({ id: "", content: remarkText, time: now, source: "auto" } as any);
+                        }
+                    }
+                }
+            }
+
+            if (changed || tracksChanged) {
                 await ctx.setPluginData(STANDARD_PLUGIN_ID, {
-                    materials_by_customer: nextMap,
+                    ...(changed ? { materials_by_customer: nextMap } : {}),
+                    ...(tracksChanged ? { country_tracks: tracks } : {}),
                 });
             }
 
@@ -653,36 +826,38 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         },
 
         "save-materials": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
+            const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
             const nextMatMap: Record<string, OrderMaterialItem[]> = payload?.materials_by_customer || {};
-            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
-                materials_by_customer: nextMatMap,
-            });
 
             const customers = effectiveCustomers(order);
-            if (customers.length > 0) {
-                let allReady = true;
-                let anyFileUrl = false;
-                for (const c of customers) {
-                    const items = nextMatMap[c.id] || [];
-                    if (items.length === 0 || !items.every((it) => it.status === "ready")) {
-                        allReady = false;
-                        break;
-                    }
-                    if (items.some((it) => Boolean(it.file_url))) {
-                        anyFileUrl = true;
-                    }
+            let allReady = customers.length > 0;
+            let anyFileUrl = false;
+            for (const c of customers) {
+                const items = nextMatMap[c.id] || [];
+                if (items.length === 0 || !items.every((it) => it.status === "ready")) {
+                    allReady = false;
+                    break;
                 }
-                if (allReady && anyFileUrl) {
-                    const { emitEvent } = await import("../../../automation/automation.service");
-                    void emitEvent({
-                        type: "materials.ready",
-                        source: "materials",
-                        order_id: order.id,
-                        payload: { order_id: order.id },
-                    }).catch(() => {});
-                    const { tryAutomationEvent } = await import("../../../job/event-bus");
-                    void tryAutomationEvent(order.id, "materials_ready");
+                if (items.some((it) => Boolean(it.file_url))) {
+                    anyFileUrl = true;
                 }
+            }
+
+            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                materials_by_customer: nextMatMap,
+                materials_ready_at: allReady ? (std.materials_ready_at || Date.now()) : null,
+            });
+
+            if (allReady && anyFileUrl) {
+                const { emitEvent } = await import("../../../automation/automation.service");
+                void emitEvent({
+                    type: "materials.ready",
+                    source: "materials",
+                    order_id: order.id,
+                    payload: { order_id: order.id },
+                }).catch(() => {});
+                const { tryAutomationEvent } = await import("../../../job/event-bus");
+                void tryAutomationEvent(order.id, "materials_ready");
             }
 
             return { ok: true };
@@ -770,8 +945,27 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         },
 
         "classify-materials": async (_order: OrderEntity, payload: any) => {
+            const fs = await import("fs");
+            const path = await import("path");
+            const { extractPdfText } = await import("../../../../lib/vfs-pdf");
+            const { isLlmConfigured, llmChat } = await import("../../../../lib/llm");
+
             const files = Array.isArray(payload?.files) ? payload.files : [];
-            const RULES: Array<[RegExp, string]> = [
+            const MATERIAL_CATEGORIES = [
+                "护照首页",
+                "签证申请表/预约单",
+                "机票预订单",
+                "酒店预订单",
+                "行程单",
+                "在职/在读证明",
+                "银行流水",
+                "旅行保险",
+                "邀请函",
+                "身份/亲属证明",
+                "其他材料",
+            ] as const;
+
+            const FILENAME_RULES: Array<[RegExp, string]> = [
                 [/护照|passport/i, "护照首页"],
                 [/申请表|预约单|application|appointment|tls|vfs|fv/i, "签证申请表/预约单"],
                 [/机票|航班|flight|ticket|eticket|itinerary.*flight/i, "机票预订单"],
@@ -783,21 +977,179 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 [/邀请|invitation/i, "邀请函"],
                 [/户口|身份证|结婚|出生|亲属|idcard|hukou/i, "身份/亲属证明"],
             ];
-            const items = files.map((f: any) => {
+
+            const PDF_CONTENT_RULES: Array<[RegExp, string]> = [
+                [/中华人民共和国护照|passport\s*(no|number)|surname[\s\S]{0,40}given\s*name|护照号/i, "护照首页"],
+                [/appointment\s*(letter|confirmation|date)|visa\s*application\s*(centre|form)|tlscontact|vfs\s*global|france-visas|预约单|预约信|签证申请表/i, "签证申请表/预约单"],
+                [/e-?ticket|boarding\s*pass|flight\s*(no|number|itinerary|booking)|airline|电子客票|客票行程单|航班号|机票预订单/i, "机票预订单"],
+                [/hotel\s*(booking|confirmation|reservation)|check-?in[\s\S]{0,60}check-?out|booking\.com|agoda|accommodation|酒店预订单|入住日期|退房日期/i, "酒店预订单"],
+                [/bank\s*statement|account\s*balance|transaction\s*(history|details)|银行流水|账户余额|交易明细|活期明细|存款证明/i, "银行流水"],
+                [/certificate\s*of\s*employment|leave\s*approval|monthly\s*salary|student\s*status|enrollment|在职证明|在读证明|工作证明|准假证明|营业执照/i, "在职/在读证明"],
+                [/travel\s*insurance|policy\s*(no|number)|insured\s*person|schengen[\s\S]{0,40}insurance|旅行保险|保险单|保单号|境外医疗保险/i, "旅行保险"],
+                [/invitation\s*letter|hereby\s*invite|邀请函|邀请信/i, "邀请函"],
+                [/travel\s*itinerary|day\s*1[\s\S]{0,120}day\s*2|行程单|行程安排/i, "行程单"],
+                [/resident\s*identity|marriage\s*certificate|birth\s*certificate|户口本|身份证|结婚证|出生证明|亲属关系证明/i, "身份/亲属证明"],
+            ];
+
+            const uploadsDir = path.join(process.cwd(), "data", "uploads");
+            const mediaDir = path.join(process.cwd(), "data", "media");
+            const llmReady = isLlmConfigured();
+
+            const resolveDiskPath = (f: any): string => {
+                const candidates: string[] = [];
+                if (f?.storage_path) {
+                    const sp = String(f.storage_path).trim();
+                    if (sp) {
+                        candidates.push(path.isAbsolute(sp) ? sp : path.resolve(process.cwd(), sp));
+                        const baseSp = path.basename(sp.split("?")[0]);
+                        if (baseSp) {
+                            candidates.push(path.join(uploadsDir, baseSp));
+                            candidates.push(path.join(mediaDir, baseSp));
+                        }
+                    }
+                }
+                const urlStr = String(f?.url || "").trim();
+                if (urlStr) {
+                    const fname = path.basename(urlStr.split("?")[0]);
+                    if (fname) {
+                        candidates.push(path.join(uploadsDir, fname));
+                        candidates.push(path.join(mediaDir, fname));
+                    }
+                }
+                for (const c of candidates) {
+                    try {
+                        if (c && fs.existsSync(c) && fs.statSync(c).isFile()) return c;
+                    } catch {
+                        // ignore
+                    }
+                }
+                return "";
+            };
+
+            const matchCategory = (raw: string): string | null => {
+                const txt = String(raw || "").trim();
+                if (!txt) return null;
+                for (const cat of MATERIAL_CATEGORIES) {
+                    if (txt === cat || txt.includes(cat)) return cat;
+                }
+                return null;
+            };
+
+            const IMAGE_MIME: Record<string, string> = {
+                ".jpg": "image/jpeg",
+                ".jpeg": "image/jpeg",
+                ".png": "image/png",
+                ".webp": "image/webp",
+            };
+            const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+
+            const classifyOne = async (f: any) => {
                 const name = String(f?.filename || f?.name || "").trim();
+                const url = String(f?.url || "");
                 let category = "其他材料";
-                for (const [re, cat] of RULES) {
+
+                // Tier 1 (0ms): 文件名关键词匹配
+                for (const [re, cat] of FILENAME_RULES) {
                     if (re.test(name)) {
                         category = cat;
                         break;
                     }
                 }
-                return {
-                    filename: name,
-                    url: String(f?.url || ""),
-                    category,
-                };
-            });
+                if (category !== "其他材料") {
+                    return { filename: name, url, category };
+                }
+
+                const diskPath = resolveDiskPath(f);
+                if (!diskPath) {
+                    return { filename: name, url, category };
+                }
+                const ext = path.extname(name || diskPath).toLowerCase();
+
+                // Tier 2: PDF 正文提取 -> 关键词 -> LLM 兜底
+                if (ext === ".pdf") {
+                    try {
+                        const buf = fs.readFileSync(diskPath);
+                        const extracted = extractPdfText(buf).replace(/\s+/g, " ").trim();
+                        if (extracted.length > 20) {
+                            for (const [re, cat] of PDF_CONTENT_RULES) {
+                                if (re.test(extracted)) {
+                                    category = cat;
+                                    break;
+                                }
+                            }
+                            if (category === "其他材料" && llmReady) {
+                                const reply = await llmChat(
+                                    [
+                                        {
+                                            role: "system",
+                                            content: `你是签证材料分类助手。请根据 PDF 文本片段，从以下类别中选择最匹配的一个，只回复类别名称本身：${MATERIAL_CATEGORIES.join("、")}`,
+                                        },
+                                        {
+                                            role: "user",
+                                            content: `文件名：${name}\n正文片段：\n${extracted.slice(0, 1500)}`,
+                                        },
+                                    ],
+                                    { temperature: 0, maxTokens: 100 },
+                                );
+                                const matched = matchCategory(reply);
+                                if (matched) category = matched;
+                            }
+                        }
+                    } catch {
+                        // gracefully fall back to 其他材料
+                    }
+                    return { filename: name, url, category };
+                }
+
+                // Tier 3: 图片多模态 Vision 识别（<= 4MB，任何异常静默降级）
+                if (IMAGE_MIME[ext] && llmReady) {
+                    try {
+                        const stat = fs.statSync(diskPath);
+                        if (stat.size > 0 && stat.size <= MAX_IMAGE_BYTES) {
+                            const b64 = fs.readFileSync(diskPath).toString("base64");
+                            const dataUrl = `data:${IMAGE_MIME[ext]};base64,${b64}`;
+                            const reply = await llmChat(
+                                [
+                                    {
+                                        role: "user",
+                                        content: [
+                                            {
+                                                type: "text",
+                                                text: `请判断这张签证申请材料图片属于以下哪一类，只回复类别名称本身：\n${MATERIAL_CATEGORIES.join("、")}`,
+                                            },
+                                            {
+                                                type: "image_url",
+                                                image_url: { url: dataUrl, detail: "low" },
+                                            },
+                                        ],
+                                    },
+                                ],
+                                { temperature: 0, maxTokens: 200 },
+                            );
+                            const matched = matchCategory(reply);
+                            if (matched) category = matched;
+                        }
+                    } catch {
+                        // LLM endpoint may not support image_url; silently fall back to 其他材料
+                    }
+                }
+
+                return { filename: name, url, category };
+            };
+
+            // 限制并发度为 3，保持返回顺序与输入一致
+            const items: Array<{ filename: string; url: string; category: string }> = new Array(files.length);
+            let cursor = 0;
+            const concurrency = Math.min(3, Math.max(1, files.length));
+            await Promise.all(
+                Array.from({ length: concurrency }, async () => {
+                    while (true) {
+                        const idx = cursor++;
+                        if (idx >= files.length) break;
+                        items[idx] = await classifyOne(files[idx]);
+                    }
+                }),
+            );
             return { items };
         },
 

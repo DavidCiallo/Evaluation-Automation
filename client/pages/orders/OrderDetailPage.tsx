@@ -356,6 +356,22 @@ export function OrderDetailPage() {
 
     const activeChat = relatedChats.find((c) => c.id === activeChatId)
 
+    const scrollToStage = (stageId: string) => {
+        const aliasMap: Record<string, string> = {
+            confirmation: "info_confirmation",
+            completed: "completion",
+        }
+        const normalized = aliasMap[stageId] || stageId
+        const fallbackMap: Record<string, string> = {
+            registration: "account_allocation",
+            completion: "visa_status",
+        }
+        const el =
+            document.getElementById(`stage-${normalized}`) ||
+            (fallbackMap[normalized] ? document.getElementById(`stage-${fallbackMap[normalized]}`) : null)
+        el?.scrollIntoView({ behavior: "smooth", block: "start" })
+    }
+
     return (
         <div className="space-y-6">
             <div className="flex items-center gap-3">
@@ -480,72 +496,126 @@ export function OrderDetailPage() {
                 )}
             </div>
 
-            <OrderInfoCard order={order} auth={auth} reload={load} />
-            <StageNote order={order} stage="order_info" auth={auth} reload={load} />
+            {order.stages && order.stages.length > 0 && (
+                <Card>
+                    <CardContent className="space-y-3 pt-4 pb-3">
+                        <div
+                            onClick={(e) => {
+                                const text = (e.target as HTMLElement | null)?.textContent?.trim()
+                                if (!text) return
+                                const matched = order.stages.find((s) => s.label === text)
+                                if (matched) scrollToStage(matched.id)
+                            }}
+                        >
+                            <OrderStageBar
+                                stages={order.stages}
+                                current={order.current_stage}
+                                stoppedAt={order.cancelled_at ? order.current_stage : null}
+                            />
+                        </div>
+                        <div className="flex flex-wrap items-center gap-1.5 border-t pt-2">
+                            <span className="text-muted-foreground mr-1 text-[11px]">快速定位：</span>
+                            {order.stages.map((s) => (
+                                <button
+                                    key={s.id}
+                                    type="button"
+                                    onClick={() => scrollToStage(s.id)}
+                                    className={`cursor-pointer rounded-md border px-2 py-0.5 text-[11px] transition ${
+                                        s.id === order.current_stage
+                                            ? "border-primary bg-primary/10 text-primary font-medium"
+                                            : s.state === "done"
+                                              ? "border-emerald-500/40 bg-emerald-500/5 text-emerald-600 hover:bg-emerald-500/10"
+                                              : "border-border text-muted-foreground hover:bg-muted hover:text-foreground"
+                                    }`}
+                                >
+                                    {s.label}
+                                </button>
+                            ))}
+                        </div>
+                    </CardContent>
+                </Card>
+            )}
+
+            <div id="stage-order_info" className="scroll-mt-4">
+                <OrderInfoCard order={order} auth={auth} reload={load} />
+                <StageNote order={order} stage="order_info" auth={auth} reload={load} />
+            </div>
 
             <div className="space-y-4">
-                <div className="grid items-stretch gap-4 lg:grid-cols-2">
-                    <Card className="lg:col-span-1">
-                        <CardHeader>
-                            <CardTitle>表单收集</CardTitle>
-                            <CardDescription>分配表单链接给客户填写</CardDescription>
-                        </CardHeader>
-                        <CardContent className="flex h-full flex-col">
-                            <FormCollectionCard
-                                order={order}
-                                auth={auth}
-                                reload={load}
-                                selectedId={selForm?.id || null}
-                                onSelectForm={setSelForm}
-                                bare
-                            />
-                        </CardContent>
-                    </Card>
-                    <Card className="lg:col-span-1">
-                        <CardHeader>
-                            <CardTitle>表单详情</CardTitle>
-                            <CardDescription>已分配表单的填写内容</CardDescription>
-                        </CardHeader>
-                        <CardContent className="flex h-full flex-col">
-                            <FormDetailCard order={order} form={selForm} auth={auth} />
-                        </CardContent>
-                    </Card>
+                <div id="stage-form_collection" className="scroll-mt-4">
+                    <div className="grid items-stretch gap-4 lg:grid-cols-2">
+                        <Card className="lg:col-span-1">
+                            <CardHeader>
+                                <CardTitle>表单收集</CardTitle>
+                                <CardDescription>分配表单链接给客户填写</CardDescription>
+                            </CardHeader>
+                            <CardContent className="flex h-full flex-col">
+                                <FormCollectionCard
+                                    order={order}
+                                    auth={auth}
+                                    reload={load}
+                                    selectedId={selForm?.id || null}
+                                    onSelectForm={setSelForm}
+                                    bare
+                                />
+                            </CardContent>
+                        </Card>
+                        <Card className="lg:col-span-1">
+                            <CardHeader>
+                                <CardTitle>表单详情</CardTitle>
+                                <CardDescription>已分配表单的填写内容</CardDescription>
+                            </CardHeader>
+                            <CardContent className="flex h-full flex-col">
+                                <FormDetailCard order={order} form={selForm} auth={auth} />
+                            </CardContent>
+                        </Card>
+                    </div>
+
+                    <StageNote order={order} stage="form_collection" auth={auth} reload={load} />
                 </div>
 
-                <StageNote order={order} stage="form_collection" auth={auth} reload={load} />
-
-                <ConfirmationCard orderId={order.id} />
-                <StageNote order={order} stage="info_confirmation" auth={auth} reload={load} />
+                <div id="stage-info_confirmation" className="scroll-mt-4">
+                    <ConfirmationCard orderId={order.id} reload={load} />
+                    <StageNote order={order} stage="info_confirmation" auth={auth} reload={load} />
+                </div>
 
                 <CountryTracksCard order={order} auth={auth} reload={load} />
 
-                <AccountPoolCard
-                    orderId={order.id}
-                    orderVersion={order.version}
-                    order={order}
-                    customers={(order.applicants_detail || []).map((a) => ({
-                        id: a.id,
-                        name: a.name,
-                        departure: a.departure,
-                        destination: a.destination,
-                    }))}
-                    stages={order.stages}
-                    reload={load}
-                />
-                <StageNote order={order} stage="account_allocation" auth={auth} reload={load} />
+                <div id="stage-account_allocation" className="scroll-mt-4">
+                    <span id="stage-registration" className="scroll-mt-4" />
+                    <AccountPoolCard
+                        orderId={order.id}
+                        orderVersion={order.version}
+                        order={order}
+                        customers={(order.applicants_detail || []).map((a) => ({
+                            id: a.id,
+                            name: a.name,
+                            departure: a.departure,
+                            destination: a.destination,
+                        }))}
+                        stages={order.stages}
+                        reload={load}
+                    />
+                    <StageNote order={order} stage="account_allocation" auth={auth} reload={load} />
+                </div>
 
-                <AppointmentCard orderId={order.id} reload={load} />
-                <StageNote order={order} stage="appointment" auth={auth} reload={load} />
+                <div id="stage-appointment" className="scroll-mt-4">
+                    <AppointmentCard orderId={order.id} reload={load} />
+                    <StageNote order={order} stage="appointment" auth={auth} reload={load} />
+                </div>
 
-                <MaterialsCard
-                    order={order}
-                    customers={order.applicants_detail || []}
-                    reload={load}
-                />
-                <StageNote order={order} stage="materials" auth={auth} reload={load} />
+                <div id="stage-materials" className="scroll-mt-4">
+                    <MaterialsCard
+                        order={order}
+                        customers={order.applicants_detail || []}
+                        reload={load}
+                    />
+                    <StageNote order={order} stage="materials" auth={auth} reload={load} />
+                </div>
 
-                <div className="grid items-stretch gap-4 lg:grid-cols-3">
+                <div id="stage-visa_status" className="grid scroll-mt-4 items-stretch gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">
+                        <span id="stage-completion" className="scroll-mt-4" />
                         <VisaStatusCard orderId={order.id} reload={load} />
                         <StageNote order={order} stage="visa_status" auth={auth} reload={load} />
                     </div>

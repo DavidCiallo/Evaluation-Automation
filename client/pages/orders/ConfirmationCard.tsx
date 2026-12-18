@@ -22,6 +22,35 @@ const SIGNER_RESULT: Record<string, { label: string; className: string }> = {
     pending: { label: "暂未签署", className: "text-muted-foreground" },
 }
 
+const CONFIRMATION_TTL_MS = 3 * 86400_000
+const EXPIRING_SOON_MS = 24 * 3600_000
+
+function pendingExpiryBadge(c: ConfirmationDTO): { label: string; className: string } | null {
+    if (c.status !== "pending") return null
+    const expiresAt =
+        typeof (c as any).expires_at === "number"
+            ? (c as any).expires_at
+            : c.create_time
+              ? c.create_time + CONFIRMATION_TTL_MS
+              : 0
+    if (!expiresAt) return null
+    const remaining = expiresAt - Date.now()
+    if (remaining <= 0) {
+        return {
+            label: "已过期",
+            className: "border-destructive/60 bg-destructive/10 text-destructive",
+        }
+    }
+    if (remaining <= EXPIRING_SOON_MS) {
+        const hours = Math.max(1, Math.ceil(remaining / 3600_000))
+        return {
+            label: `即将过期 · 剩 ${hours}h`,
+            className: "border-amber-500/60 bg-amber-500/10 text-amber-600",
+        }
+    }
+    return null
+}
+
 function fmtSignTime(ms: number | null) {
     return ms ? new Date(ms).toLocaleString("zh-CN", { hour12: false }) : ""
 }
@@ -78,7 +107,13 @@ function SignerLines({ id }: { id: string }) {
     )
 }
 
-export function ConfirmationCard({ orderId }: { orderId: string }) {
+export function ConfirmationCard({
+    orderId,
+    reload,
+}: {
+    orderId: string
+    reload?: () => void
+}) {
     const auth = getAuth()
     const [list, setList] = useState<ConfirmationDTO[]>([])
     const [loading, setLoading] = useState(true)
@@ -113,6 +148,7 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
             const created = res?.data?.created || 0
             toast.success(created > 0 ? `已签发 ${created} 份确认单` : "所有客户均已有有效确认单")
             setList((res?.data?.list as ConfirmationDTO[]) || [])
+            reload?.()
         } catch (e: any) {
             toast.error(e?.message || "签发失败")
         } finally {
@@ -132,6 +168,7 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
                 toast.success("已撤销")
             }
             await load()
+            reload?.()
         } catch (e: any) {
             toast.error(e?.message || "撤销失败")
         } finally {
@@ -156,6 +193,7 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
             }
             toast.success(`已为「${c.customer_name || "该客户"}」重新签发`)
             await load()
+            reload?.()
         } catch (e: any) {
             toast.error(e?.message || "重新签发失败")
         } finally {
@@ -211,7 +249,9 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
                         尚无确认单。点击「签发确认单」为每位客户生成专属回签链接。
                     </p>
                 )}
-                {list.map((c) => (
+                {list.map((c) => {
+                    const expiry = pendingExpiryBadge(c)
+                    return (
                     <div key={c.id} className="rounded-md border">
                         <div className="flex flex-wrap items-center gap-2 px-3 py-2">
                             <span
@@ -219,6 +259,11 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
                             >
                                 {c.status_label}
                             </span>
+                            {expiry && (
+                                <span className={`rounded-md border px-1.5 py-0.5 text-[11px] ${expiry.className}`}>
+                                    {expiry.label}
+                                </span>
+                            )}
                             <span className="text-sm font-medium">{c.customer_name || "未命名"}</span>
                             {c.signed_time && (
                                 <span className="text-muted-foreground text-xs">
@@ -267,7 +312,8 @@ export function ConfirmationCard({ orderId }: { orderId: string }) {
                         </div>
                         <SignerLines id={c.id} />
                     </div>
-                ))}
+                    )
+                })}
             </CardContent>
         </Card>
     )

@@ -6,6 +6,7 @@ export type AutomationEventType =
     | "appointment.booked"
     | "materials.ready"
     | "material.packed"
+    | "order.sla_alert"
     | "timer.tick"
     | "system.error"
     | string;
@@ -47,6 +48,7 @@ export type PipelineActionType =
     | "waive_visago_confirmation"
     | "ai_email_order_update"
     | "vfs_pdf_match"
+    | "sla_radar_scan"
     | "add_order_remark"
     | "ai_diagnose_error"
     | "webhook";
@@ -82,6 +84,7 @@ export const EVENT_TYPE_OPTIONS: Array<{ value: AutomationEventType; label: stri
     { value: "appointment.booked", label: "预约成功 (appointment.booked)" },
     { value: "materials.ready", label: "材料全部就绪 (materials.ready)" },
     { value: "material.packed", label: "材料打包完成 (material.packed)" },
+    { value: "order.sla_alert", label: "SLA 临期/滞留预警 (order.sla_alert)" },
     { value: "timer.tick", label: "定时巡检触发 (timer.tick)" },
     { value: "system.error", label: "系统异常/报错 (system.error)" },
 ];
@@ -95,6 +98,7 @@ export const PIPELINE_ACTION_OPTIONS: Array<{ value: PipelineActionType; label: 
     { value: "waive_visago_confirmation", label: "自动豁免 VisaGo 订单信息确认" },
     { value: "vfs_pdf_match", label: "解析 VFS 预约信 PDF 并按人名/护照号自动归单" },
     { value: "ai_email_order_update", label: "AI 解析邮件并更新订单/签证状态" },
+    { value: "sla_radar_scan", label: "SLA 雷达巡检（临期递签缺材料 / 阶段滞留预警）" },
     { value: "add_order_remark", label: "写入订单备注" },
     { value: "ai_diagnose_error", label: "AI 诊断异常并记录" },
     { value: "webhook", label: "调用外部 Webhook" },

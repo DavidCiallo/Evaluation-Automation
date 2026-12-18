@@ -13,7 +13,13 @@ import type { CustomerEntity } from "../../../shared/modules/customer/customer.e
 import type { ChatSnapshotEntity } from "../../../shared/modules/snapshot/snapshot.entity";
 import type { ConversationEntity } from "../../../shared/modules/conversation/conversation.entity";
 import { getOrderPlugin, getEnabledOrderPlugins, type PluginContext } from "./plugin-registry";
-import { STANDARD_PLUGIN_ID, effectiveCustomers, type StandardPluginData } from "../../../shared/modules/order/plugins/standard.manifest";
+import {
+    STANDARD_PLUGIN_ID,
+    effectiveCustomers,
+    type StandardPluginData,
+    type FormAssignment,
+    type OrderMaterialItem,
+} from "../../../shared/modules/order/plugins/standard.manifest";
 import { getVisaType } from "../../../shared/modules/order/visa";
 import { AGENT_OPTIONS, agentLabel, isKnownAgent } from "../../../shared/modules/case/case.entity";
 
@@ -245,22 +251,78 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
     }
 
     const targetStd: StandardPluginData = (target.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-    const customers = [...effectiveCustomers(target)];
-    const forms = [...(targetStd.forms || [])];
+    const customers = effectiveCustomers(target).map((c) => ({ ...c }));
+    const forms: FormAssignment[] = [...(targetStd.forms || [])];
+    const targetMikeForms: any[] = Array.isArray((targetStd as any).mike_forms) ? [...(targetStd as any).mike_forms] : [];
+    let hasMikeForms = Array.isArray((targetStd as any).mike_forms);
+    const materialsByCustomer: Record<string, OrderMaterialItem[]> = {};
+    for (const [cid, items] of Object.entries(targetStd.materials_by_customer || {})) {
+        materialsByCustomer[cid] = (items || []).map((it) => ({ ...it }));
+    }
     const waivers: Record<string, any> = { ...(targetStd.stageWaivers || {}) };
+    const stageNotes: Record<string, string> = { ...((targetStd.stageNotes || {}) as Record<string, string>) };
     const remarks: RemarkEntry[] = [...(target.remarks || [])];
     const agentIds = new Set(target.agent_ids || []);
     const takenIds = new Set(customers.map((c) => c.id));
-    const seenCustomerIds = new Set(customers.map((c) => c.customer_id).filter(Boolean));
+    const remapBySource = new Map<string, Map<string, string>>();
+
+    const normName = (s?: string | null) => String(s || "").trim().toLowerCase();
+    const formRank = (f: Partial<FormAssignment>) =>
+        (f.status === "completed" ? 4 : f.status === "sent" ? 2 : 1) +
+        (f.item_id ? 2 : 0) +
+        (f.extraction && !f.extraction.error ? 2 : 0);
+    const matRank = (s?: string) => (s === "ready" ? 3 : s === "preparing" ? 2 : 1);
+
+    const mergeFormInto = (list: any[], rawForm: any, remap: Map<string, string>) => {
+        const mappedCid = remap.get(rawForm.customer_id) || rawForm.customer_id;
+        const candidate = { ...rawForm, customer_id: mappedCid };
+        const candItemId = String(candidate.item_id || "").trim();
+        const candFormName = String(candidate.form_name || "").trim();
+        const dupIdx = list.findIndex((x) => {
+            const xItemId = String(x.item_id || "").trim();
+            if (candItemId && xItemId && candItemId === xItemId) return true;
+            return x.customer_id === mappedCid && candFormName && String(x.form_name || "").trim() === candFormName;
+        });
+        if (dupIdx < 0) {
+            list.push(candidate);
+            return;
+        }
+        const cur = list[dupIdx];
+        // 保留更完整的一份，并补齐缺失字段
+        if (formRank(candidate) > formRank(cur)) {
+            list[dupIdx] = {
+                ...cur,
+                ...candidate,
+                extraction: candidate.extraction || cur.extraction,
+                item_id: candidate.item_id || cur.item_id,
+                form_url: candidate.form_url || cur.form_url,
+            };
+        } else {
+            list[dupIdx] = {
+                ...candidate,
+                ...cur,
+                extraction: cur.extraction || candidate.extraction,
+                item_id: cur.item_id || candidate.item_id,
+                form_url: cur.form_url || candidate.form_url,
+            };
+        }
+    };
 
     for (const src of sources) {
         const srcStd = (src.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-        // 表单的 customer_id 指向客户行的本地 id，客户行换 id 时必须跟着换
+        // 表单/材料/确认单/账号的 customer_id 指向客户行的本地 id，客户行合并或换 id 时必须同步重映射
         const remap = new Map<string, string>();
         for (const c of effectiveCustomers(src)) {
-            const same = c.customer_id ? customers.find((x) => x.customer_id === c.customer_id) : undefined;
+            const cn = normName(c.name);
+            const same =
+                (c.customer_id ? customers.find((x) => x.customer_id && x.customer_id === c.customer_id) : undefined) ||
+                (cn ? customers.find((x) => normName(x.name) === cn) : undefined);
             if (same) {
                 remap.set(c.id, same.id);
+                if (!same.customer_id && c.customer_id) same.customer_id = c.customer_id;
+                if (!same.visa_type && c.visa_type) same.visa_type = c.visa_type;
+                if (!same.departure && c.departure) same.departure = c.departure;
+                if (!same.destination && c.destination) same.destination = c.destination;
                 continue;
             }
             let nextId = c.id;
@@ -268,13 +330,70 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
             takenIds.add(nextId);
             if (nextId !== c.id) remap.set(c.id, nextId);
             customers.push({ ...c, id: nextId });
-            if (c.customer_id) seenCustomerIds.add(c.customer_id);
         }
+        remapBySource.set(src.id, remap);
+
         for (const f of srcStd.forms || []) {
-            forms.push({ ...f, customer_id: remap.get(f.customer_id) || f.customer_id });
+            mergeFormInto(forms, f, remap);
         }
+        if (Array.isArray((srcStd as any).mike_forms)) {
+            hasMikeForms = true;
+            for (const mf of (srcStd as any).mike_forms) {
+                mergeFormInto(targetMikeForms, mf, remap);
+            }
+        }
+
+        for (const [oldCid, srcItems] of Object.entries(srcStd.materials_by_customer || {})) {
+            const keptCid = remap.get(oldCid) || oldCid;
+            const existing = materialsByCustomer[keptCid] || [];
+            const usedItemIds = new Set(existing.map((it) => it.id));
+            for (const item of srcItems || []) {
+                const matchIdx = existing.findIndex(
+                    (ex) =>
+                        ex.id === item.id ||
+                        (normName(ex.name) === normName(item.name) &&
+                            String(ex.country || "").trim() === String(item.country || "").trim()),
+                );
+                if (matchIdx < 0) {
+                    let nextItemId = item.id || `mat_${nanoid(8)}`;
+                    while (usedItemIds.has(nextItemId)) nextItemId = `mat_${nanoid(8)}`;
+                    usedItemIds.add(nextItemId);
+                    existing.push({ ...item, id: nextItemId });
+                    continue;
+                }
+                const ex = existing[matchIdx];
+                // 两边各有不同附件文件时保留为独立条目，避免丢文件
+                if (ex.file_url && item.file_url && ex.file_url !== item.file_url) {
+                    let nextItemId = `mat_${nanoid(8)}`;
+                    while (usedItemIds.has(nextItemId)) nextItemId = `mat_${nanoid(8)}`;
+                    usedItemIds.add(nextItemId);
+                    existing.push({ ...item, id: nextItemId });
+                    continue;
+                }
+                const mergedNote =
+                    ex.note && item.note && ex.note !== item.note
+                        ? `${ex.note}；${item.note}`
+                        : ex.note || item.note;
+                existing[matchIdx] = {
+                    ...item,
+                    ...ex,
+                    status: matRank(item.status) > matRank(ex.status) ? item.status : ex.status,
+                    file_url: ex.file_url || item.file_url,
+                    file_name: ex.file_name || item.file_name,
+                    note: mergedNote,
+                    updated_at: Math.max(ex.updated_at || 0, item.updated_at || 0) || undefined,
+                };
+            }
+            materialsByCustomer[keptCid] = existing;
+        }
+
         for (const [key, w] of Object.entries(srcStd.stageWaivers || {})) {
             if (!waivers[key]) waivers[key] = w;
+        }
+        for (const [key, note] of Object.entries((srcStd.stageNotes || {}) as Record<string, string>)) {
+            if (!note) continue;
+            if (!stageNotes[key]) stageNotes[key] = note;
+            else if (!stageNotes[key].includes(note)) stageNotes[key] = `${stageNotes[key]}\n${note}`;
         }
         for (const a of src.agent_ids || []) agentIds.add(a);
         remarks.push(...(src.remarks || []));
@@ -286,11 +405,14 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
         });
     }
 
-    const nextStd: StandardPluginData = {
+    const nextStd: StandardPluginData & { mike_forms?: any[] } = {
         ...targetStd,
         draft: { ...(targetStd.draft || { order_name: target.order_name || "", price: null, currency: null, customers: [], raw: null }), customers },
         forms,
+        materials_by_customer: Object.keys(materialsByCustomer).length > 0 ? materialsByCustomer : targetStd.materials_by_customer,
         stageWaivers: waivers as StandardPluginData["stageWaivers"],
+        stageNotes: Object.keys(stageNotes).length > 0 ? (stageNotes as StandardPluginData["stageNotes"]) : targetStd.stageNotes,
+        ...(hasMikeForms ? { mike_forms: targetMikeForms } : {}),
     };
 
     await orderRepo.update({ id: target.id }, {
@@ -312,9 +434,29 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
     for (const src of sources) {
         const where = { order_id: src.id };
         const patch = { order_id: target.id };
-        await confirmationRepo.update(where, patch);
+        const remap = remapBySource.get(src.id) || new Map<string, string>();
+
+        const srcConfs = await confirmationRepo.find(where);
+        for (const conf of srcConfs) {
+            const nextCid = remap.get(conf.customer_id) || conf.customer_id;
+            await confirmationRepo.update({ id: conf.id }, { order_id: target.id, customer_id: nextCid });
+        }
+
+        const srcAccounts = await accountPoolRepo.find(where);
+        for (const acc of srcAccounts) {
+            const nextCids = [...new Set((acc.customer_ids || []).map((cid: string) => remap.get(cid) || cid))];
+            const nextFv: Record<string, string> = {};
+            for (const [k, v] of Object.entries(acc.fv_numbers || {})) {
+                const nk = remap.get(k) || k;
+                if (!nextFv[nk] && v) nextFv[nk] = String(v);
+            }
+            await accountPoolRepo.update(
+                { id: acc.id },
+                { order_id: target.id, customer_ids: nextCids, fv_numbers: nextFv },
+            );
+        }
+
         await materialRepo.update(where, patch);
-        await accountPoolRepo.update(where, patch);
         await jobRepo.update(where, patch);
         await robotTaskRepo.update(where, patch);
     }

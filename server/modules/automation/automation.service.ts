@@ -128,6 +128,18 @@ const BUILTIN_PIPELINES: Array<Omit<AutomationPipelineEntity, "create_time" | "u
         ai_prompt: "用一句话总结这个系统异常的原因，并给出给签证客服的具体处理建议。",
         actions: [{ type: "ai_diagnose_error" }],
     },
+    {
+        id: "builtin_sla_radar",
+        name: "定时巡检 → SLA 临期递签与阶段滞留预警",
+        description: "每 30 分钟自动巡检在办订单：检测 0~5 天内即将递签但材料未就绪的紧急订单，以及在单个阶段滞留超时的订单，按日去重写入预警备注并触发 order.sla_alert 事件。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "timer.tick",
+        match_keyword: "",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "sla_radar_scan" }],
+    },
 ];
 
 export async function seedDefaultPipelines(): Promise<{ seeded: number; total: number }> {
@@ -415,18 +427,35 @@ async function runActionStep(
 
             case "vfs_pdf_match": {
                 const emailId = String(ev.payload?.email_id || "").trim();
+                const namailAccount = String(ev.payload?.namail_account || "").trim();
+                const namailMailId = ev.payload?.namail_mail_id;
+                const isNamail = ev.source === "namail" && Boolean(namailAccount) && namailMailId != null && String(namailMailId) !== "";
                 const fromAddr = String(ev.payload?.from || "").toLowerCase();
                 const toRaw = String(ev.payload?.to || "");
                 const firstTo = toRaw.split(/[,;\s]+/).map((s) => s.trim()).find((s) => s.includes("@")) || "";
-                if (!emailId) return { ...base, status: "skipped", detail: "缺少 email_id" };
+                if (!isNamail && !emailId) return { ...base, status: "skipped", detail: "缺少 email_id 或 namail 邮件标识" };
                 if (fromAddr && !fromAddr.includes("vfsglobal") && !fromAddr.includes("vfs")) {
                     return { ...base, status: "skipped", detail: `非 VFS 发件人（${fromAddr}）` };
                 }
 
-                const detail = await emailClient.getEmailDetail(emailId);
-                const atts = Array.isArray(detail?.attachments) ? detail!.attachments : [];
+                let atts: any[] = [];
+                let namailMod: typeof import("../../lib/namail-client") | null = null;
+                if (isNamail) {
+                    namailMod = await import("../../lib/namail-client");
+                    const detail = await namailMod.namailClient.getMailDetail(namailAccount, namailMailId).catch(() => null);
+                    atts = Array.isArray(detail?.attachments) ? detail!.attachments : [];
+                } else {
+                    const detail = await emailClient.getEmailDetail(emailId);
+                    atts = Array.isArray(detail?.attachments) ? detail!.attachments : [];
+                }
                 const pdfIndices = atts
-                    .map((a: any, idx: number) => ({ idx, filename: String(a?.filename || ""), ct: String(a?.contentType || "") }))
+                    .map((a: any, idx: number) => ({
+                        idx,
+                        filename: String(a?.filename || ""),
+                        ct: String(a?.contentType || ""),
+                        rawContent: typeof a?.content === "string" ? a.content : "",
+                        attId: a?.id,
+                    }))
                     .filter((x) => x.filename.toLowerCase().endsWith(".pdf") || x.ct.toLowerCase().includes("pdf"));
                 if (pdfIndices.length === 0) {
                     return { ...base, status: "skipped", detail: "邮件不含 PDF 预约信附件" };
@@ -443,7 +472,24 @@ async function runActionStep(
                 let parsedApplicants = 0;
 
                 for (const pdfMeta of pdfIndices) {
-                    const dl = await emailClient.downloadAttachment(emailId, pdfMeta.idx);
+                    let dl: { buffer: Buffer; filename?: string } | null = null;
+                    if (isNamail && namailMod) {
+                        if (pdfMeta.rawContent) {
+                            dl = {
+                                buffer: Buffer.from(pdfMeta.rawContent, "base64"),
+                                filename: pdfMeta.filename || "vfs_appointment.pdf",
+                            };
+                        } else {
+                            const key = pdfMeta.attId ?? (pdfMeta.filename || pdfMeta.idx);
+                            dl = await namailMod.namailClient.downloadAttachment(namailAccount, namailMailId, key);
+                            if (!dl && key !== pdfMeta.idx) {
+                                dl = await namailMod.namailClient.downloadAttachment(namailAccount, namailMailId, pdfMeta.idx);
+                            }
+                        }
+                    } else {
+                        dl = await emailClient.downloadAttachment(emailId, pdfMeta.idx);
+                    }
+                    if (!dl || !dl.buffer || dl.buffer.length === 0) continue;
                     const parsed = parseVfsAppointmentPdf(dl.buffer);
                     if (parsed.applicants.length === 0) continue;
                     parsedApplicants += parsed.applicants.length;
@@ -656,6 +702,17 @@ async function runActionStep(
                 let actualPlace: string | null = null;
                 let note = "";
 
+                // 零成本正则紧急预警检测：拒签 / 补件 / 待付款
+                const alertHaystack = `${subject}\n${snippet}`;
+                let urgentAlert = "";
+                if (/refused|rejected|refusal|拒签/i.test(alertHaystack)) {
+                    urgentAlert = "疑似拒签";
+                } else if (/additional\s+document|missing\s+document|补件|补充材料/i.test(alertHaystack)) {
+                    urgentAlert = "需补件";
+                } else if (/payment\s+required|unpaid|pay.*fee|待付款|未支付/i.test(alertHaystack)) {
+                    urgentAlert = "待付款";
+                }
+
                 // 规则优先：标准 TLS / VFS 预约确认邮件 0ms 提取日期时间与城市，不受 LLM 波动或 token 限制影响
                 const isApptConfirm = /appointment.*confirmed|appointment confirmation/i.test(subject) && !/payment required/i.test(subject);
                 if (isApptConfirm && snippet) {
@@ -713,7 +770,7 @@ async function runActionStep(
                     else if (/appointment has been confirmed|appointment confirmation/.test(hay)) note = `收到预约确认邮件：${subject}`;
                 }
 
-                if (!visaStatus && !actualPlace && !note) {
+                if (!visaStatus && !actualPlace && !note && !urgentAlert) {
                     return { ...base, status: "skipped", detail: `邮件「${subject.slice(0, 40)}」无需更新订单状态` };
                 }
 
@@ -752,6 +809,14 @@ async function runActionStep(
                         patch.actual_place = actualPlace;
                         actualPlaceNewlySet = true;
                     }
+                    if (urgentAlert) {
+                        patch.visa_alert = {
+                            message: urgentAlert,
+                            email_id: String(ev.payload?.email_id || ev.payload?.namail_mail_id || "") || null,
+                            email_subject: subject || null,
+                            time: now,
+                        };
+                    }
                     if (Object.keys(patch).length > 0) {
                         await accountPoolRepo.update({ id: acc.id }, patch);
                     }
@@ -767,6 +832,14 @@ async function runActionStep(
                     if (actualPlace && acc.order_id) {
                         await ensureFormOrWaiveOnAppointment(acc.order_id).catch(() => {});
                     }
+                    if (urgentAlert && acc.order_id) {
+                        const alertRemark = `[邮件紧急预警:${urgentAlert}] ${subject ? `「${subject.slice(0, 80)}」` : ""}`.trim();
+                        const orderDoc = await orderRepo.findOne({ id: acc.order_id }).catch(() => null);
+                        const alreadyHas = (orderDoc?.remarks || []).some((r) => String(r.content || "").includes(alertRemark));
+                        if (!alreadyHas) {
+                            await appendRemark(acc.order_id, alertRemark, "auto").catch(() => {});
+                        }
+                    }
                     if ((note || actualPlace) && acc.order_id) {
                         const msg = actualPlace
                             ? `[AI 邮件识别] 已自动填入预约位置「${actualPlace}」${note ? `；${note}` : ""}`
@@ -781,7 +854,125 @@ async function runActionStep(
                         `匹配 ${matched.length} 个账号` +
                         (actualPlace ? `，预约→${actualPlace}` : "") +
                         (visaStatus ? `，状态→${visaStatus}` : "") +
+                        (urgentAlert ? `，预警→${urgentAlert}` : "") +
                         (note ? `，备注：${note}` : ""),
+                };
+            }
+
+            case "sla_radar_scan": {
+                const { evaluateOrderStagesBatch } = await import("../order/stage.service");
+                const { appendRemark } = await import("../order/order.service");
+
+                const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter(
+                    (o) => !o.cancelled_at && !o.delete_time,
+                );
+                const stageMap = await evaluateOrderStagesBatch(activeOrders);
+                const allAccounts = (await accountPoolRepo.find({}, { limit: 2000 })).filter(
+                    (a) => !a.archived && !a.delete_time,
+                );
+                const accountsByOrder = new Map<string, PoolAccountEntity[]>();
+                for (const acc of allAccounts) {
+                    const list = accountsByOrder.get(acc.order_id) || [];
+                    list.push(acc);
+                    accountsByOrder.set(acc.order_id, list);
+                }
+
+                const today = new Date(now).toISOString().slice(0, 10);
+                const todayStartMs = Date.parse(`${today}T00:00:00Z`);
+                const tag = `[SLA 预警 ${today}]`;
+                const STALL_HOURS: Partial<Record<string, number>> = {
+                    form_collection: 72,
+                    info_confirmation: 72,
+                    account_allocation: 48,
+                    registration: 72,
+                    materials: 120,
+                };
+
+                let scanned = 0;
+                let alerted = 0;
+                const details: Array<{ order_id: string; reason: string; days_left: number | null }> = [];
+
+                for (const o of activeOrders) {
+                    const evStage = stageMap.get(o.id);
+                    if (!evStage || evStage.all_done) continue;
+                    scanned++;
+
+                    const reasons: string[] = [];
+                    let minDaysLeft: number | null = null;
+
+                    // 1. 临期递签缺材料（0~5 天内有预约日期且 materials 阶段未就绪）
+                    const matStage = evStage.stages.find((s) => s.id === "materials");
+                    const materialsNotReady = Boolean(matStage && matStage.state !== "done" && matStage.state !== "skipped");
+                    if (materialsNotReady) {
+                        const orderAccounts = accountsByOrder.get(o.id) || [];
+                        let soonestDate = "";
+                        for (const acc of orderAccounts) {
+                            const m = String(acc.actual_place || "").match(/(\d{4}-\d{2}-\d{2})/);
+                            if (!m) continue;
+                            const apptMs = Date.parse(`${m[1]}T00:00:00Z`);
+                            if (!Number.isFinite(apptMs)) continue;
+                            const daysLeft = Math.floor((apptMs - todayStartMs) / 86_400_000);
+                            if (daysLeft >= 0 && daysLeft <= 5) {
+                                if (minDaysLeft === null || daysLeft < minDaysLeft) {
+                                    minDaysLeft = daysLeft;
+                                    soonestDate = m[1];
+                                }
+                            }
+                        }
+                        if (minDaysLeft !== null) {
+                            reasons.push(`距递签(${soonestDate})仅剩 ${minDaysLeft} 天，材料尚未就绪`);
+                        }
+                    }
+
+                    // 2. 阶段滞留超时
+                    const thresholdHours = STALL_HOURS[evStage.current];
+                    if (thresholdHours) {
+                        const curIdx = evStage.stages.findIndex((s) => s.id === evStage.current);
+                        const curMeta = curIdx >= 0 ? evStage.stages[curIdx] : null;
+                        let stageEnteredAt = o.create_time || now;
+                        for (let i = curIdx - 1; i >= 0; i--) {
+                            const ct = evStage.stages[i]?.completed_time;
+                            if (typeof ct === "number" && ct > 0) {
+                                stageEnteredAt = ct;
+                                break;
+                            }
+                        }
+                        const dwellHours = Math.max(0, (now - stageEnteredAt) / 3_600_000);
+                        if (dwellHours > thresholdHours) {
+                            reasons.push(`「${curMeta?.label || evStage.current}」阶段已滞留 ${Math.floor(dwellHours)} 小时（阈值 ${thresholdHours}h）`);
+                        }
+                    }
+
+                    if (reasons.length === 0) continue;
+
+                    // 每日每单去重
+                    if ((o.remarks || []).some((r) => String(r.content || "").includes(tag))) {
+                        continue;
+                    }
+
+                    const reason = reasons.join("；");
+                    await appendRemark(o.id, `${tag} ${reason}`, "auto").catch(() => {});
+                    await emitEvent({
+                        type: "order.sla_alert",
+                        source: "sla_radar",
+                        order_id: o.id,
+                        dedupe_key: `sla:${o.id}:${today}`,
+                        payload: {
+                            order_id: o.id,
+                            order_name: o.order_name || "",
+                            reason,
+                            days_left: minDaysLeft,
+                        },
+                    }).catch(() => {});
+
+                    alerted++;
+                    details.push({ order_id: o.id, reason, days_left: minDaysLeft });
+                }
+
+                return {
+                    ...base,
+                    status: "ok",
+                    detail: JSON.stringify({ scanned, alerted, details: details.slice(0, 20) }),
                 };
             }
 
@@ -928,7 +1119,7 @@ async function pollNamailToEvents(): Promise<void> {
 
 async function pollRecentEmailsToEvents(): Promise<void> {
     try {
-        const res: any = await emailClient.listEmails({ limit: 10 });
+        const res: any = await emailClient.listEmails({ limit: 30 });
         const list = res?.list || [];
         for (const m of list) {
             if (!m?.id) continue;
@@ -951,6 +1142,19 @@ async function pollRecentEmailsToEvents(): Promise<void> {
     await pollNamailToEvents();
 }
 
+const TIMER_TICK_INTERVAL_MS = 30 * 60_000;
+
+async function emitScheduledTimerTick(): Promise<void> {
+    const ts = Date.now();
+    const bucket = Math.floor(ts / TIMER_TICK_INTERVAL_MS);
+    await emitEvent({
+        type: "timer.tick",
+        source: "scheduler",
+        dedupe_key: `timer_tick:${bucket}`,
+        payload: { ts },
+    }).catch(() => {});
+}
+
 let started = false;
 export function startAutomationEngine(): void {
     if (started) return;
@@ -964,5 +1168,8 @@ export function startAutomationEngine(): void {
     setInterval(() => {
         void pollRecentEmailsToEvents();
     }, 120_000);
-    console.log("[Automation] Event Bus & persistent queue worker started (5s tick, 2m email bridge)");
+    setInterval(() => {
+        void emitScheduledTimerTick();
+    }, TIMER_TICK_INTERVAL_MS);
+    console.log("[Automation] Event Bus & persistent queue worker started (5s tick, 2m email bridge, 30m SLA scheduler)");
 }
