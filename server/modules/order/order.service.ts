@@ -969,9 +969,12 @@ export async function ingestVisagoAppointmentPdf(input: {
             const nextVouchers = existingVouchers.some((v: any) => v.filename === filename)
                 ? existingVouchers
                 : [...existingVouchers, voucher];
+            const prevCids: string[] = Array.isArray(centerAcct.customer_ids) ? centerAcct.customer_ids : [];
+            const nextCids = hitCustomerId && !prevCids.includes(hitCustomerId) ? [...prevCids, hitCustomerId] : prevCids;
             await accRepo.update(
                 { id: centerAcct.id },
                 {
+                    customer_ids: nextCids,
                     actual_place: actualPlace,
                     appointment_vouchers: nextVouchers,
                     update_time: now,
@@ -984,6 +987,8 @@ export async function ingestVisagoAppointmentPdf(input: {
             `[VisaGo 预约信同步] 收到上传的预约信 ${filename}（按${matchedBy}匹配），已自动写入预约时间「${actualPlace}」并挂接 PDF`,
             "auto",
         ).catch(() => {});
+
+        await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
 
         matchedOrders.push({
             order_id: hitOrder.id,
@@ -1011,4 +1016,39 @@ export async function ingestVisagoAppointmentPdf(input: {
         parsed_applicants: parsed.applicants.length,
         pdf_url: saved.url,
     };
+}
+
+/** 已有预约信时：先尝试从内置简表库读取并绑定表单；确实查不到有效表单时再自动跳过「表单收集」 */
+export async function ensureFormOrWaiveOnAppointment(orderId: string): Promise<{ action: "already_done" | "bound" | "waived" }> {
+    const order = await findOne(orderId);
+    if (!order) return { action: "already_done" };
+    const { evaluateOrderStages } = await import("./stage.service");
+    const before = await evaluateOrderStages(order);
+    const fcBefore = before.stages.find((s) => s.id === "form_collection");
+    if (!fcBefore || fcBefore.state === "done" || fcBefore.state === "skipped") {
+        return { action: "already_done" };
+    }
+
+    // 1. 先尝试自动匹配并读取已有简表
+    try {
+        await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "auto-bind-mike", { only_missing: true });
+    } catch {
+        // ignore bind failure, fall through to re-check
+    }
+
+    const reloaded = await findOne(orderId);
+    if (!reloaded) return { action: "already_done" };
+    const after = await evaluateOrderStages(reloaded);
+    const fcAfter = after.stages.find((s) => s.id === "form_collection");
+    if (fcAfter && (fcAfter.state === "done" || fcAfter.state === "skipped")) {
+        return { action: "bound" };
+    }
+
+    // 2. 确实查不到表单记录，自动跳过表单收集
+    await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "waive-stage", {
+        stage: "form_collection",
+        reason: "已有预约信（暂未查到简表记录，自动跳过）",
+        by: "系统",
+    });
+    return { action: "waived" };
 }

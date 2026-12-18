@@ -319,7 +319,7 @@ async function runActionStep(
 
                 const { parseVfsAppointmentPdf } = await import("../../lib/vfs-pdf");
                 const { saveSurveyUpload } = await import("../survey/survey.service");
-                const { appendRemark } = await import("../order/order.service");
+                const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
 
                 const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter((o) => !o.cancelled_at && !o.delete_time);
                 const normName = (s: string) => s.replace(/[^A-Za-z]+/g, " ").trim().toUpperCase();
@@ -449,6 +449,7 @@ async function runActionStep(
                             `[VFS 自动归单] 共享邮箱 ${firstTo || toRaw} 收到预约信 ${voucher.filename}，按${matchedBy}匹配成功，已自动填入预约时间「${actualPlace}」并挂接预约信 PDF`,
                             "auto",
                         ).catch(() => {});
+                        await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
                         matchedLogs.push(`${app.name} → 订单 #${hitOrder.id} (${actualPlace})`);
                     }
                 }
