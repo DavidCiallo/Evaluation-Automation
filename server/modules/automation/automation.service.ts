@@ -140,6 +140,18 @@ const BUILTIN_PIPELINES: Array<Omit<AutomationPipelineEntity, "create_time" | "u
         ai_prompt: "",
         actions: [{ type: "sla_radar_scan" }],
     },
+    {
+        id: "builtin_post_submission_complete",
+        name: "定时巡检 → 递签满 48h 自动完结（保留异常提醒）",
+        description: "每 30 分钟自动巡检在办订单账号：实际递签日期已满 48 小时且无补件/拒签/面试/取消等异常提醒时，自动将签证状态推为已完结。",
+        enabled: true,
+        is_builtin: true,
+        trigger_event: "timer.tick",
+        match_keyword: "",
+        mode: "rule",
+        ai_prompt: "",
+        actions: [{ type: "auto_complete_submitted" }],
+    },
 ];
 
 export async function seedDefaultPipelines(): Promise<{ seeded: number; total: number }> {
@@ -219,8 +231,30 @@ export async function listEvents(filter?: { status?: AutomationEventStatus; type
 export async function retryEvent(id: string): Promise<{ ok: boolean }> {
     const ev = await eventRepo.findOne({ id });
     if (!ev) throw "event not found";
-    await eventRepo.update({ id }, { status: "pending", error: null, attempts: 0 });
+    await eventRepo.update({ id }, { status: "pending", error: null, attempts: 0, update_time: Date.now() });
     return { ok: true };
+}
+
+export async function retryFailedEvents(opts?: {
+    type?: string;
+    limit?: number;
+}): Promise<{ retried: number; ids: string[] }> {
+    const limit = Math.min(200, Math.max(1, Number(opts?.limit ?? 50)));
+    const q: Record<string, any> = { status: "failed" };
+    if (opts?.type && String(opts.type).trim()) {
+        q.type = String(opts.type).trim();
+    }
+    const failedList = await eventRepo.find(q, { limit });
+    const now = Date.now();
+    const ids: string[] = [];
+    for (const ev of failedList) {
+        await eventRepo.update(
+            { id: ev.id },
+            { status: "pending", attempts: 0, error: null, update_time: now },
+        );
+        ids.push(ev.id);
+    }
+    return { retried: ids.length, ids };
 }
 
 export async function listPipelines(): Promise<AutomationPipelineEntity[]> {
@@ -378,8 +412,8 @@ async function runActionStep(
                 if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
                 const { dispatchPluginAction } = await import("../order/order.service");
                 const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "auto-init-materials", {});
-                const initialized = Number(result?.initialized ?? 0);
-                const attached = Number(result?.attached ?? 0);
+                const initialized = Number(result?.initialized_customers ?? result?.initialized ?? 0);
+                const attached = Number(result?.attached_vouchers ?? result?.attached ?? 0);
                 return {
                     ...base,
                     status: initialized > 0 || attached > 0 ? "ok" : "skipped",
@@ -976,6 +1010,17 @@ async function runActionStep(
                 };
             }
 
+            case "auto_complete_submitted": {
+                const { autoCompleteSubmittedAccounts } = await import("../account-pool/visa-status.service");
+                const hours = Number(step.params?.hours) > 0 ? Number(step.params?.hours) : 48;
+                const r = await autoCompleteSubmittedAccounts(hours);
+                return {
+                    ...base,
+                    status: r.completed > 0 ? "ok" : "skipped",
+                    detail: `扫描 ${r.scanned} 个在办账号，自动完结 ${r.completed} 个${r.skipped_alert > 0 ? `，保留异常提醒 ${r.skipped_alert} 个` : ""}`,
+                };
+            }
+
             case "add_order_remark": {
                 const orderId = ev.order_id || String(ev.payload?.order_id || "").trim();
                 if (!orderId) return { ...base, status: "skipped", detail: "事件未关联 order_id" };
@@ -1023,6 +1068,37 @@ async function runActionStep(
     }
 }
 
+export async function recoverStaleProcessingEvents(
+    staleMs = 5 * 60_000,
+): Promise<{ recovered: number; failed: number }> {
+    const now = Date.now();
+    const cutoff = now - staleMs;
+    const processing = await eventRepo.find({ status: "processing" }, { limit: 200 });
+    let recovered = 0;
+    let failed = 0;
+    for (const ev of processing) {
+        const lastTs = ev.update_time || ev.create_time || 0;
+        if (lastTs >= cutoff) continue;
+        if ((ev.attempts ?? 0) >= (ev.max_attempts ?? 3)) {
+            await eventRepo.update(
+                { id: ev.id },
+                { status: "failed", error: "事件执行超时/进程重启中断", update_time: now },
+            );
+            failed++;
+        } else {
+            await eventRepo.update(
+                { id: ev.id },
+                { status: "pending", update_time: now },
+            );
+            recovered++;
+        }
+    }
+    if (recovered > 0 || failed > 0) {
+        console.log(`[Automation] recovered stale processing events: reset_pending=${recovered}, marked_failed=${failed}`);
+    }
+    return { recovered, failed };
+}
+
 let workerRunning = false;
 
 export async function processNextPendingEvents(): Promise<number> {
@@ -1035,7 +1111,7 @@ export async function processNextPendingEvents(): Promise<number> {
         const pipelines = (await pipelineRepo.find({ enabled: true }, { limit: 200 }));
 
         for (const ev of pending) {
-            await eventRepo.update({ id: ev.id }, { status: "processing", attempts: (ev.attempts || 0) + 1 });
+            await eventRepo.update({ id: ev.id }, { status: "processing", attempts: (ev.attempts || 0) + 1, update_time: Date.now() });
             const payloadStr = JSON.stringify(ev.payload || {}).toLowerCase();
             const matchedPipelines = pipelines.filter((p) => {
                 if (p.trigger_event !== "*" && p.trigger_event !== ev.type) return false;
@@ -1065,7 +1141,7 @@ export async function processNextPendingEvents(): Promise<number> {
 
             await eventRepo.update(
                 { id: ev.id },
-                { status: finalStatus, error: hasError ? lastErr : null, actions_taken: logs },
+                { status: finalStatus, error: hasError ? lastErr : null, actions_taken: logs, update_time: Date.now() },
             );
             processed++;
         }
@@ -1162,14 +1238,18 @@ export function startAutomationEngine(): void {
     void seedDefaultPipelines().then((r) => {
         if (r.seeded > 0) console.log(`[Automation] seeded ${r.seeded} built-in pipelines (total=${r.total})`);
     });
+    void recoverStaleProcessingEvents().catch((e) => console.error("[Automation] recover stale error:", e));
     setInterval(() => {
         void processNextPendingEvents().catch((e) => console.error("[Automation] worker error:", e));
     }, 5000);
+    setInterval(() => {
+        void recoverStaleProcessingEvents().catch((e) => console.error("[Automation] recover stale error:", e));
+    }, 60_000);
     setInterval(() => {
         void pollRecentEmailsToEvents();
     }, 120_000);
     setInterval(() => {
         void emitScheduledTimerTick();
     }, TIMER_TICK_INTERVAL_MS);
-    console.log("[Automation] Event Bus & persistent queue worker started (5s tick, 2m email bridge, 30m SLA scheduler)");
+    console.log("[Automation] Event Bus & persistent queue worker started (5s tick, 60s crash recovery, 2m email bridge, 30m SLA scheduler)");
 }

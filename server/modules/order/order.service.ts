@@ -866,7 +866,7 @@ async function computeStages(order: OrderEntity) {
 }
 
 export async function getPublicOrderStatus(orderId: string) {
-    const order = await findById(orderId);
+    const order = await findOne(orderId);
     if (!order) throw "order not found";
 
     const { evaluateOrderStages } = await import("./stage.service");
@@ -882,15 +882,17 @@ export async function getPublicOrderStatus(orderId: string) {
             status: f.status,
         }));
 
+    const confirmationRepo = Repository.instance<any>("Confirmation");
     const confirmations = await confirmationRepo.find({ order_id: order.id });
-    const confirmationLinks = confirmations.map((c) => ({
+    const confirmationLinks = confirmations.map((c: any) => ({
         customer_name: c.customer_name || "",
         url: `/confirm/${c.id}`,
         signed: !!c.customer_signed_at,
     }));
 
+    const accountPoolRepo = Repository.instance<any>("AccountPool");
     const accounts = await accountPoolRepo.find({ order_id: order.id });
-    const visaStatus = accounts.map((a) => ({
+    const visaStatus = accounts.map((a: any) => ({
         label: a.label || `账号 ${a.seq}`,
         status: a.visa_status || "submitted",
         progress: visaProgressLabel(a.visa_status),
@@ -899,11 +901,131 @@ export async function getPublicOrderStatus(orderId: string) {
     return {
         order_id: order.id,
         order_name: order.order_name || "",
-        status: order.status,
+        status: order.cancelled_at ? "cancelled" : stageEval.all_done ? "done" : "active",
         stages: stageEval.stages.map((s) => ({ id: s.id, label: s.label, state: s.state })),
         visa_status: visaStatus,
         form_links: formLinks,
         confirmation_links: confirmationLinks,
+    };
+}
+
+export type BatchOrderAction =
+    | "auto_allocate_accounts"
+    | "auto_init_materials"
+    | "auto_bind_forms"
+    | "sync_visa_status"
+    | "pack_materials";
+
+const VALID_BATCH_ACTIONS = new Set<BatchOrderAction>([
+    "auto_allocate_accounts",
+    "auto_init_materials",
+    "auto_bind_forms",
+    "sync_visa_status",
+    "pack_materials",
+]);
+
+export interface BatchOrderActionResult {
+    total: number;
+    succeeded: number;
+    failed: number;
+    results: Array<{ order_id: string; ok: boolean; message: string }>;
+}
+
+export async function batchRunOrderAction(
+    orderIds: string[],
+    action: BatchOrderAction,
+): Promise<BatchOrderActionResult> {
+    if (!VALID_BATCH_ACTIONS.has(action)) {
+        throw `不支持的批量操作: ${action}`;
+    }
+
+    const ids = [
+        ...new Set(
+            (Array.isArray(orderIds) ? orderIds : [])
+                .map((id) => String(id || "").trim())
+                .filter(Boolean),
+        ),
+    ].slice(0, 50);
+
+    if (ids.length === 0) {
+        return { total: 0, succeeded: 0, failed: 0, results: [] };
+    }
+
+    const results: Array<{ order_id: string; ok: boolean; message: string }> = new Array(ids.length);
+    let cursor = 0;
+    const concurrency = Math.min(4, ids.length);
+
+    const runOne = async (orderId: string): Promise<{ order_id: string; ok: boolean; message: string }> => {
+        try {
+            if (action === "auto_allocate_accounts") {
+                const { autoAllocateAccountsForOrder } = await import("../account-pool/account-pool.service");
+                const r = await autoAllocateAccountsForOrder(orderId);
+                const msg = r.created > 0
+                    ? `已分配 ${r.created} 个办签账号`
+                    : (r.skipped_reason || "无需分配");
+                return { order_id: orderId, ok: true, message: msg };
+            }
+            if (action === "auto_init_materials") {
+                const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "auto-init-materials", {});
+                const initCount = Number(result?.initialized_customers || 0);
+                const voucherCount = Number(result?.attached_vouchers || 0);
+                const msg = initCount > 0 || voucherCount > 0
+                    ? `初始化 ${initCount} 人材料${voucherCount > 0 ? `，挂接 ${voucherCount} 份凭证` : ""}`
+                    : "材料清单已就绪";
+                return { order_id: orderId, ok: true, message: msg };
+            }
+            if (action === "auto_bind_forms") {
+                const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "auto-bind-mike", {});
+                const bound = Number(result?.bound ?? result?.matched ?? 0);
+                const msg = bound > 0
+                    ? `已自动绑定 ${bound} 份简表`
+                    : (typeof result?.message === "string" && result.message ? result.message : "已完成简表匹配");
+                return { order_id: orderId, ok: true, message: msg };
+            }
+            if (action === "sync_visa_status") {
+                const { syncVisaStatusFromEmails } = await import("../account-pool/visa-status.service");
+                const r = await syncVisaStatusFromEmails({ orderId, limit: 50 });
+                return {
+                    order_id: orderId,
+                    ok: true,
+                    message: `扫描 ${r.scanned_emails} 封，命中 ${r.matched_emails} 封，更新 ${r.updated_accounts} 个账号`,
+                };
+            }
+            const { result } = await dispatchPluginAction(orderId, STANDARD_PLUGIN_ID, "pack-materials", {});
+            const fileCount = Number(result?.file_count || 0);
+            return {
+                order_id: orderId,
+                ok: true,
+                message: fileCount > 0 ? `已打包 ${fileCount} 份材料` : "材料包已生成",
+            };
+        } catch (err: any) {
+            const message = typeof err === "string" ? err : (err?.message || String(err || "执行失败"));
+            return { order_id: orderId, ok: false, message };
+        }
+    };
+
+    const worker = async () => {
+        while (true) {
+            const idx = cursor++;
+            if (idx >= ids.length) return;
+            results[idx] = await runOne(ids[idx]);
+        }
+    };
+
+    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+
+    let succeeded = 0;
+    let failed = 0;
+    for (const r of results) {
+        if (r.ok) succeeded += 1;
+        else failed += 1;
+    }
+
+    return {
+        total: ids.length,
+        succeeded,
+        failed,
+        results,
     };
 }
 

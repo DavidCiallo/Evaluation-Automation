@@ -31,6 +31,11 @@ export const automationRoutes = {
         request: {} as { id: string; auth?: string },
         response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
     },
+    retryFailed: {
+        path: "/retry-failed",
+        request: {} as { type?: string; limit?: number; auth?: string },
+        response: {} as { success: boolean; data?: { retried: number; ids: string[] }; message?: string },
+    },
     pipelines: {
         path: "/pipelines",
         request: {} as { auth?: string },

@@ -146,7 +146,15 @@ async function visagoAppointmentWebhook(request: any) {
     });
 }
 
+async function batchAction(request: any) {
+    const orderIds = Array.isArray(request?.order_ids) ? request.order_ids : [];
+    const action = String(request?.action || "").trim() as svc.BatchOrderAction;
+    if (!action) throw "action is required";
+    if (orderIds.length === 0) throw "order_ids is required";
+    return svc.batchRunOrderAction(orderIds, action);
+}
+
 export const orderMount = {
     routes: orderRoutes,
-    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus, visagoAppointmentWebhook },
+    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus, visagoAppointmentWebhook, batchAction },
 };

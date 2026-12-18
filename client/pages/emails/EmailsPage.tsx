@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import {
-    Loader2, RefreshCw, MailPlus, ScanSearch, Wand2, Paperclip, Download, Search,
+    Loader2, RefreshCw, Mail, MailPlus, ScanSearch, Wand2, Paperclip, Download, Search,
     Inbox, Server, KeyRound, Route, ShieldAlert, ExternalLink, Trash2, Copy, Send, Archive,
 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"

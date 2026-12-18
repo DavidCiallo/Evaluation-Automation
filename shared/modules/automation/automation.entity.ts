@@ -49,6 +49,7 @@ export type PipelineActionType =
     | "ai_email_order_update"
     | "vfs_pdf_match"
     | "sla_radar_scan"
+    | "auto_complete_submitted"
     | "add_order_remark"
     | "ai_diagnose_error"
     | "webhook";
@@ -99,6 +100,7 @@ export const PIPELINE_ACTION_OPTIONS: Array<{ value: PipelineActionType; label: 
     { value: "vfs_pdf_match", label: "解析 VFS 预约信 PDF 并按人名/护照号自动归单" },
     { value: "ai_email_order_update", label: "AI 解析邮件并更新订单/签证状态" },
     { value: "sla_radar_scan", label: "SLA 雷达巡检（临期递签缺材料 / 阶段滞留预警）" },
+    { value: "auto_complete_submitted", label: "递签满48h自动完结" },
     { value: "add_order_remark", label: "写入订单备注" },
     { value: "ai_diagnose_error", label: "AI 诊断异常并记录" },
     { value: "webhook", label: "调用外部 Webhook" },

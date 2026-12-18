@@ -29,6 +29,17 @@ async function retry(req: any) {
     return res;
 }
 
+async function retryFailed(req: any) {
+    const res = await svc.retryFailedEvents({
+        type: req?.type ? String(req.type) : undefined,
+        limit: req?.limit ? Number(req.limit) : undefined,
+    });
+    if (res.retried > 0) {
+        void svc.processNextPendingEvents();
+    }
+    return res;
+}
+
 async function pipelines() {
     return { list: await svc.listPipelines() };
 }
@@ -69,6 +80,7 @@ export const automationMount = {
         events,
         emit,
         retry,
+        retryFailed,
         pipelines,
         pipelineSave,
         pipelineToggle,

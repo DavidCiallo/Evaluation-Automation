@@ -211,8 +211,8 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
         available: () => true,
         run: async (order) => {
             const { result: res } = await dispatchPluginAction(order.id, STANDARD_PLUGIN_ID, "auto-init-materials", {});
-            const initialized = Number(res?.initialized ?? 0);
-            const attached = Number(res?.attached ?? 0);
+            const initialized = Number(res?.initialized_customers ?? res?.initialized ?? 0);
+            const attached = Number(res?.attached_vouchers ?? res?.attached ?? 0);
             const msg =
                 res?.message ||
                 (initialized > 0 || attached > 0

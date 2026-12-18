@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/client/components/ui/card";
 import { Button } from "@/client/components/ui/button";
 import { Input } from "@/client/components/ui/input";
@@ -17,14 +18,19 @@ import {
     Sparkles,
     CheckCircle2,
     AlertCircle,
+    AlertTriangle,
     Clock,
     Workflow,
     Activity,
+    Radar,
+    Loader2,
+    ExternalLink,
 } from "lucide-react";
 import {
     EVENT_TYPE_OPTIONS,
     PIPELINE_ACTION_OPTIONS,
     type AutomationEventEntity,
+    type AutomationEventStatus,
     type AutomationPipelineEntity,
     type PipelineActionType,
 } from "../../../shared/modules/automation/automation.entity";
@@ -48,11 +54,25 @@ const STATUS_BADGE: Record<string, { label: string; cls: string }> = {
     failed: { label: "失败", cls: "bg-red-100 text-red-700" },
 };
 
+const STATUS_FILTERS: Array<{ value: "" | AutomationEventStatus; label: string }> = [
+    { value: "", label: "全部" },
+    { value: "failed", label: "失败" },
+    { value: "processing", label: "执行中" },
+    { value: "done", label: "已完成" },
+];
+
 export function AutomationPage() {
     const [tab, setTab] = useState<"pipelines" | "events">("pipelines");
     const [pipelines, setPipelines] = useState<AutomationPipelineEntity[]>([]);
     const [events, setEvents] = useState<AutomationEventEntity[]>([]);
     const [loading, setLoading] = useState(false);
+
+    // Event filters & action loading states
+    const [statusFilter, setStatusFilter] = useState<"" | AutomationEventStatus>("");
+    const [typeFilter, setTypeFilter] = useState<string>("");
+    const [scanningSla, setScanningSla] = useState(false);
+    const [batchRetrying, setBatchRetrying] = useState(false);
+    const [testingPipelineId, setTestingPipelineId] = useState<string | null>(null);
 
     // Editor dialog state
     const [editorOpen, setEditorOpen] = useState(false);
@@ -66,12 +86,27 @@ export function AutomationPage() {
     const [selectedAction, setSelectedAction] = useState<PipelineActionType>("ai_email_order_update");
     const [actionParam, setActionParam] = useState("");
 
-    const loadAll = async () => {
+    const loadEvents = async (nextStatus = statusFilter, nextType = typeFilter) => {
+        try {
+            const params: Record<string, any> = { limit: 80 };
+            if (nextStatus) params.status = nextStatus;
+            if (nextType) params.type = nextType;
+            const eRes = await autoPost<{ list: AutomationEventEntity[] }>("/events", params);
+            setEvents(eRes.list || []);
+        } catch (e: any) {
+            toast.error(`加载事件流失败: ${e?.message || ""}`);
+        }
+    };
+
+    const loadAll = async (nextStatus = statusFilter, nextType = typeFilter) => {
         setLoading(true);
         try {
+            const params: Record<string, any> = { limit: 80 };
+            if (nextStatus) params.status = nextStatus;
+            if (nextType) params.type = nextType;
             const [pRes, eRes] = await Promise.all([
                 autoPost<{ list: AutomationPipelineEntity[] }>("/pipelines"),
-                autoPost<{ list: AutomationEventEntity[] }>("/events", { limit: 60 }),
+                autoPost<{ list: AutomationEventEntity[] }>("/events", params),
             ]);
             setPipelines(pRes.list || []);
             setEvents(eRes.list || []);
@@ -84,7 +119,13 @@ export function AutomationPage() {
 
     useEffect(() => {
         void loadAll();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
+
+    useEffect(() => {
+        void loadEvents(statusFilter, typeFilter);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [statusFilter, typeFilter]);
 
     const openNew = () => {
         setEditId(undefined);
@@ -164,9 +205,86 @@ export function AutomationPage() {
         try {
             await autoPost("/retry", { id });
             toast.success("已重新入队执行");
-            setTimeout(() => void loadAll(), 800);
+            setTimeout(() => void loadEvents(), 800);
         } catch (e: any) {
             toast.error(e?.message || "重试失败");
+        }
+    };
+
+    const failedEvents = events.filter((ev) => ev.status === "failed");
+
+    const batchRetryFailed = async () => {
+        if (batchRetrying) return;
+        setBatchRetrying(true);
+        try {
+            try {
+                const res = await autoPost<{ retried?: number; count?: number }>("/retry-failed", { limit: 50 });
+                const count = res?.retried ?? res?.count ?? failedEvents.length;
+                toast.success(`已批量重试 ${count} 条失败事件`);
+            } catch {
+                // Fallback: loop single /retry on visible failed events
+                const targets = failedEvents;
+                if (targets.length === 0) {
+                    toast.info("当前视图没有可重试的失败事件");
+                    return;
+                }
+                let ok = 0;
+                for (const ev of targets) {
+                    try {
+                        await autoPost("/retry", { id: ev.id });
+                        ok += 1;
+                    } catch {
+                        // continue remaining
+                    }
+                }
+                toast.success(`已批量重试 ${ok} / ${targets.length} 条失败事件`);
+            }
+            setTimeout(() => void loadEvents(), 1000);
+        } catch (e: any) {
+            toast.error(`批量重试失败: ${e?.message || ""}`);
+        } finally {
+            setBatchRetrying(false);
+        }
+    };
+
+    const triggerSlaRadarScan = async () => {
+        if (scanningSla) return;
+        setScanningSla(true);
+        try {
+            const now = Date.now();
+            await autoPost("/emit", {
+                type: "timer.tick",
+                source: "manual-ui",
+                payload: { ts: now },
+                dedupe_key: `manual_sla_${now}`,
+            });
+            toast.success("已触发 SLA 雷达扫描，正在刷新事件流…");
+            setTab("events");
+            setTimeout(() => void loadEvents(), 1200);
+        } catch (e: any) {
+            toast.error(`SLA 雷达扫描触发失败: ${e?.message || ""}`);
+        } finally {
+            setScanningSla(false);
+        }
+    };
+
+    const testTriggerPipeline = async (pl: AutomationPipelineEntity) => {
+        if (testingPipelineId) return;
+        setTestingPipelineId(pl.id);
+        try {
+            const now = Date.now();
+            await autoPost("/emit", {
+                type: pl.trigger_event,
+                source: "manual-test",
+                payload: { test: true, ts: now },
+                dedupe_key: `pipeline_test:${pl.id}:${now}`,
+            });
+            toast.success(`已发送「${pl.name}」测试事件 (${pl.trigger_event})`);
+            setTimeout(() => void loadEvents(), 1200);
+        } catch (e: any) {
+            toast.error(`测试触发失败: ${e?.message || ""}`);
+        } finally {
+            setTestingPipelineId(null);
         }
     };
 
@@ -179,7 +297,7 @@ export function AutomationPage() {
             });
             toast.success("已发送测试事件，请切换到「事件流日志」查看执行结果");
             setTab("events");
-            setTimeout(() => void loadAll(), 1200);
+            setTimeout(() => void loadEvents(), 1200);
         } catch (e: any) {
             toast.error(e?.message || "触发失败");
         }
@@ -197,7 +315,20 @@ export function AutomationPage() {
                         统一事件持久化队列 + 内置核心自动化流水线 + 自定义规则 / AI 智能决策流水线
                     </p>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void triggerSlaRadarScan()}
+                        disabled={scanningSla}
+                    >
+                        {scanningSla ? (
+                            <Loader2 className="mr-1.5 size-3.5 animate-spin" />
+                        ) : (
+                            <Radar className="mr-1.5 size-3.5 text-amber-600" />
+                        )}
+                        SLA 雷达扫描
+                    </Button>
                     <Button variant="outline" size="sm" onClick={() => void emitTestEvent()}>
                         <Play className="mr-1.5 size-3.5" />
                         发送测试事件
@@ -293,6 +424,20 @@ export function AutomationPage() {
                                     </p>
                                 )}
                                 <div className="flex justify-end gap-1.5 pt-1">
+                                    <Button
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-7 px-2 text-xs"
+                                        disabled={testingPipelineId === pl.id}
+                                        onClick={() => void testTriggerPipeline(pl)}
+                                    >
+                                        {testingPipelineId === pl.id ? (
+                                            <Loader2 className="mr-1 size-3 animate-spin" />
+                                        ) : (
+                                            <Play className="mr-1 size-3" />
+                                        )}
+                                        测试触发
+                                    </Button>
                                     <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => openEdit(pl)}>
                                         <Edit3 className="mr-1 size-3" /> 编辑
                                     </Button>
@@ -312,21 +457,76 @@ export function AutomationPage() {
                     ))}
                 </div>
             ) : (
-                <div className="space-y-2">
+                <div className="space-y-3">
+                    {/* 事件流筛选控制栏 */}
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-2.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                            <div className="flex items-center gap-1">
+                                {STATUS_FILTERS.map((sf) => {
+                                    const active = statusFilter === sf.value;
+                                    return (
+                                        <Button
+                                            key={sf.value || "all"}
+                                            size="sm"
+                                            variant={active ? "default" : "outline"}
+                                            className="h-7 px-2.5 text-xs"
+                                            onClick={() => setStatusFilter(sf.value)}
+                                        >
+                                            {sf.label}
+                                        </Button>
+                                    );
+                                })}
+                            </div>
+                            <select
+                                className="border-input bg-background h-7 rounded-md border px-2 text-xs"
+                                value={typeFilter}
+                                onChange={(e) => setTypeFilter(e.target.value)}
+                            >
+                                <option value="">全部事件类型</option>
+                                {EVENT_TYPE_OPTIONS.map((o) => (
+                                    <option key={o.value} value={o.value}>
+                                        {o.label}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                        {(failedEvents.length > 0 || statusFilter === "failed") && (
+                            <Button
+                                size="sm"
+                                variant="destructive"
+                                className="h-7 gap-1 px-2.5 text-xs"
+                                disabled={batchRetrying}
+                                onClick={() => void batchRetryFailed()}
+                            >
+                                {batchRetrying ? (
+                                    <Loader2 className="size-3 animate-spin" />
+                                ) : (
+                                    <RotateCcw className="size-3" />
+                                )}
+                                批量重试失败{failedEvents.length > 0 ? ` (${failedEvents.length})` : ""}
+                            </Button>
+                        )}
+                    </div>
+
                     {events.length === 0 ? (
                         <Card>
                             <CardContent className="text-muted-foreground py-8 text-center text-sm">
-                                暂无事件记录，可点击右上角「发送测试事件」体验事件总线执行过程。
+                                暂无符合条件的事件记录，可调整筛选条件或点击右上角「SLA 雷达扫描」/「发送测试事件」。
                             </CardContent>
                         </Card>
                     ) : (
                         events.map((ev) => {
                             const st = STATUS_BADGE[ev.status] || STATUS_BADGE.pending;
+                            const isSlaAlert = ev.type === "order.sla_alert";
+                            const daysLeft = ev.payload?.days_left;
+                            const hasDaysLeft = daysLeft !== undefined && daysLeft !== null && daysLeft !== "";
+                            const isUrgentSla = hasDaysLeft && Number(daysLeft) <= 2;
+
                             return (
                                 <Card key={ev.id}>
                                     <CardContent className="space-y-2 py-3 text-xs">
                                         <div className="flex flex-wrap items-center justify-between gap-2">
-                                            <div className="flex items-center gap-2">
+                                            <div className="flex flex-wrap items-center gap-2">
                                                 <span className={`rounded-full px-2 py-0.5 font-medium ${st.cls}`}>
                                                     {st.label}
                                                 </span>
@@ -335,7 +535,13 @@ export function AutomationPage() {
                                                 </code>
                                                 <span className="text-muted-foreground">来源：{ev.source}</span>
                                                 {ev.order_id && (
-                                                    <span className="text-primary font-medium">订单 #{ev.order_id}</span>
+                                                    <Link
+                                                        to={`/orders/${ev.order_id}`}
+                                                        className="text-primary inline-flex items-center gap-0.5 font-medium hover:underline"
+                                                    >
+                                                        订单 #{ev.order_id}
+                                                        <ExternalLink className="size-3" />
+                                                    </Link>
                                                 )}
                                             </div>
                                             <div className="flex items-center gap-2">
@@ -355,6 +561,49 @@ export function AutomationPage() {
                                             </div>
                                         </div>
 
+                                        {isSlaAlert && (
+                                            <div
+                                                className={`flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-2 ${
+                                                    isUrgentSla
+                                                        ? "border-red-200 bg-red-50 text-red-900"
+                                                        : "border-amber-200 bg-amber-50 text-amber-900"
+                                                }`}
+                                            >
+                                                <AlertTriangle
+                                                    className={`size-3.5 shrink-0 ${
+                                                        isUrgentSla ? "text-red-600" : "text-amber-600"
+                                                    }`}
+                                                />
+                                                {ev.payload?.order_name && (
+                                                    <span className="font-semibold">{ev.payload.order_name}</span>
+                                                )}
+                                                {hasDaysLeft && (
+                                                    <Badge
+                                                        variant="outline"
+                                                        className={`px-1.5 py-0 text-[10px] font-semibold ${
+                                                            isUrgentSla
+                                                                ? "border-red-300 bg-red-100 text-red-800"
+                                                                : "border-amber-300 bg-amber-100 text-amber-800"
+                                                        }`}
+                                                    >
+                                                        {Number(daysLeft) < 0
+                                                            ? `已逾期 ${Math.abs(Number(daysLeft))} 天`
+                                                            : `剩余 ${daysLeft} 天`}
+                                                    </Badge>
+                                                )}
+                                                {ev.payload?.reason && (
+                                                    <span className="text-xs opacity-90">{ev.payload.reason}</span>
+                                                )}
+                                            </div>
+                                        )}
+
+                                        {ev.error && (
+                                            <div className="flex items-start gap-1.5 rounded-md border border-red-200 bg-red-50 px-2.5 py-2 text-red-700">
+                                                <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-red-600" />
+                                                <span className="break-all font-mono text-[11px]">{ev.error}</span>
+                                            </div>
+                                        )}
+
                                         {ev.actions_taken?.length > 0 && (
                                             <div className="space-y-1 border-t pt-2">
                                                 {ev.actions_taken.map((lg, idx) => (
@@ -372,6 +621,15 @@ export function AutomationPage() {
                                                 ))}
                                             </div>
                                         )}
+
+                                        <details className="border-t pt-1.5">
+                                            <summary className="text-muted-foreground hover:text-foreground cursor-pointer select-none text-[11px]">
+                                                查看 Payload
+                                            </summary>
+                                            <pre className="bg-muted/50 mt-1.5 max-h-60 overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
+                                                {JSON.stringify(ev.payload ?? {}, null, 2)}
+                                            </pre>
+                                        </details>
                                     </CardContent>
                                 </Card>
                             );

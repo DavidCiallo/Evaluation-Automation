@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
-import { Filter, Users } from "lucide-react"
+import { AlertTriangle, Filter, Loader2, Users } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -37,6 +37,15 @@ const BOTTLENECK_FILTERS: Array<{ id: OrderStageId; label: string }> = [
     { id: "info_confirmation", label: "待回签" },
     { id: "appointment", label: "待约号" },
     { id: "materials", label: "待齐材料" },
+]
+
+type BatchActionKey = "auto_bind_forms" | "auto_allocate_accounts" | "auto_init_materials" | "sync_visa_status"
+
+const BATCH_ACTIONS: Array<{ key: BatchActionKey; label: string }> = [
+    { key: "auto_bind_forms", label: "批量绑表" },
+    { key: "auto_allocate_accounts", label: "批量分号" },
+    { key: "auto_init_materials", label: "批量初始化材料" },
+    { key: "sync_visa_status", label: "批量同步签证邮件" },
 ]
 
 type ViewMode = "card" | "stage" | "time"
@@ -250,7 +259,10 @@ export function OrdersPage() {
     const [typeCounts, setTypeCounts] = useState<Record<string, number>>({})
     const [loading, setLoading] = useState(true)
     const [view, setView] = useState<ViewMode>(saved.view)
-    const needsStages = view !== "card"
+    const [urgentOnly, setUrgentOnly] = useState(false)
+    const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
+    const [batchRunning, setBatchRunning] = useState<BatchActionKey | null>(null)
+    const needsStages = view !== "card" || urgentOnly
 
     useEffect(() => {
         saveFilters({ status, agents, visaTypes, stages, view })
@@ -283,7 +295,7 @@ export function OrdersPage() {
     useEffect(() => {
         load()
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [page, status, view, agents, visaTypes, stages])
+    }, [page, status, view, agents, visaTypes, stages, urgentOnly])
 
     const totalPages = useMemo(() => Math.max(1, Math.ceil(total / 20)), [total])
     const typeOptions = useMemo(
@@ -295,7 +307,12 @@ export function OrdersPage() {
     )
     const stageOptions = useMemo(() => ORDER_STAGES.map((s) => ({ value: s.id, label: s.label })), [])
     const clientPlugins = useMemo(() => getEnabledClientOrderPlugins(), [])
-    const timeScale = useMemo(() => timeScaleMsPerPercent(orders), [orders])
+    const urgentCount = useMemo(() => orders.filter((o) => orderUrgency(o) !== null).length, [orders])
+    const displayedOrders = useMemo(
+        () => (urgentOnly ? orders.filter((o) => orderUrgency(o) !== null) : orders),
+        [orders, urgentOnly],
+    )
+    const timeScale = useMemo(() => timeScaleMsPerPercent(displayedOrders), [displayedOrders])
     const bottleneckCounts = useMemo(() => {
         const counts: Record<string, number> = {}
         for (const o of orders) {
@@ -305,6 +322,59 @@ export function OrdersPage() {
         }
         return counts
     }, [orders])
+
+    const toggleSelect = (orderId: string) => {
+        setSelectedIds((prev) => {
+            const next = new Set(prev)
+            if (next.has(orderId)) next.delete(orderId)
+            else next.add(orderId)
+            return next
+        })
+    }
+
+    const selectAllOnPage = () => {
+        setSelectedIds((prev) => {
+            const next = new Set(prev)
+            for (const o of displayedOrders) next.add(o.id)
+            return next
+        })
+    }
+
+    const clearSelection = () => setSelectedIds(new Set())
+
+    const runBatchAction = async (action: BatchActionKey, label: string) => {
+        const ids = [...selectedIds]
+        if (ids.length === 0 || batchRunning) return
+        setBatchRunning(action)
+        try {
+            const res: any = await orderApi.batchAction({
+                order_ids: ids,
+                action,
+                auth,
+            })
+            if (res?.success === false) {
+                toast.error(`${label}失败：${res?.message || "未知错误"}`)
+                return
+            }
+            const data = res?.data
+            const totalCount = Number(data?.total ?? ids.length)
+            const succeeded = Number(data?.succeeded ?? 0)
+            const failed = Number(data?.failed ?? 0)
+            if (failed === 0) {
+                toast.success(`${label}完成：成功 ${succeeded}/${totalCount} 单`)
+            } else {
+                const firstErr = Array.isArray(data?.results)
+                    ? data.results.find((r: any) => !r.ok)?.message
+                    : ""
+                toast.error(`${label}完成：成功 ${succeeded} 单，失败 ${failed} 单${firstErr ? `（${firstErr}）` : ""}`)
+            }
+            await load()
+        } catch (e: any) {
+            toast.error(`${label}失败：${e?.message || "请求异常"}`)
+        } finally {
+            setBatchRunning(null)
+        }
+    }
 
     return (
         <div className="space-y-6">
@@ -350,6 +420,20 @@ export function OrdersPage() {
                                 </Badge>
                             )
                         })}
+                        <Badge
+                            variant={urgentOnly ? "destructive" : "outline"}
+                            className={`cursor-pointer gap-1 transition ${
+                                urgentOnly
+                                    ? ""
+                                    : urgentCount > 0
+                                        ? "border-destructive/50 text-destructive hover:bg-destructive/10"
+                                        : "hover:bg-muted"
+                            }`}
+                            onClick={() => setUrgentOnly((v) => !v)}
+                        >
+                            <AlertTriangle className="size-3" />
+                            仅看预警{urgentCount > 0 ? ` (${urgentCount})` : ""}
+                        </Badge>
                         <Input
                             placeholder="按订单名称/客户筛选"
                             className="ml-auto w-56"
@@ -416,24 +500,45 @@ export function OrdersPage() {
                         </div>
                     )}
 
-                    {!loading && orders.length === 0 && (
+                    {!loading && displayedOrders.length === 0 && (
                         <p className="text-muted-foreground py-10 text-center text-sm">
-                            暂无订单。群聊收到新消息后将自动建立订单。
+                            {urgentOnly
+                                ? "当前页暂无预警订单。"
+                                : "暂无订单。群聊收到新消息后将自动建立订单。"}
                         </p>
                     )}
 
-                    {orders.length > 0 && view === "stage" && (
+                    {displayedOrders.length > 0 && view === "stage" && (
                         <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
-                            {orders.map((o) => {
+                            {displayedOrders.map((o) => {
                                 const countries = orderTargetCountries(o)
                                 const urgency = orderUrgency(o)
+                                const selected = selectedIds.has(o.id)
                                 return (
                                 <Link
                                     key={o.id}
                                     to={`/orders/${o.id}`}
-                                    className="hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30"
+                                    className={`hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30 ${
+                                        selected ? "border-primary bg-primary/5" : ""
+                                    }`}
                                 >
                                     <div className="mb-3 flex items-center gap-2">
+                                        <span
+                                            className="inline-flex shrink-0 items-center p-0.5"
+                                            onClick={(e) => {
+                                                e.preventDefault()
+                                                e.stopPropagation()
+                                                toggleSelect(o.id)
+                                            }}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                aria-label={`选择订单 ${orderDisplayTitle(o)}`}
+                                                className="accent-primary size-4 cursor-pointer"
+                                                checked={selected}
+                                                onChange={() => {}}
+                                            />
+                                        </span>
                                         <span className="truncate text-base font-medium">
                                             {orderDisplayTitle(o)}
                                         </span>
@@ -475,18 +580,37 @@ export function OrdersPage() {
                         </div>
                     )}
 
-                    {orders.length > 0 && view === "time" && (
+                    {displayedOrders.length > 0 && view === "time" && (
                         <div className={`space-y-2.5 transition-opacity ${loading ? "pointer-events-none opacity-60" : ""}`}>
-                            {orders.map((o) => {
+                            {displayedOrders.map((o) => {
                                 const countries = orderTargetCountries(o)
                                 const urgency = orderUrgency(o)
+                                const selected = selectedIds.has(o.id)
                                 return (
                                 <Link
                                     key={o.id}
                                     to={`/orders/${o.id}`}
-                                    className="hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30"
+                                    className={`hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30 ${
+                                        selected ? "border-primary bg-primary/5" : ""
+                                    }`}
                                 >
                                     <div className="mb-3 flex items-center gap-2">
+                                        <span
+                                            className="inline-flex shrink-0 items-center p-0.5"
+                                            onClick={(e) => {
+                                                e.preventDefault()
+                                                e.stopPropagation()
+                                                toggleSelect(o.id)
+                                            }}
+                                        >
+                                            <input
+                                                type="checkbox"
+                                                aria-label={`选择订单 ${orderDisplayTitle(o)}`}
+                                                className="accent-primary size-4 cursor-pointer"
+                                                checked={selected}
+                                                onChange={() => {}}
+                                            />
+                                        </span>
                                         <span className="truncate text-base font-medium">
                                             {orderDisplayTitle(o)}
                                         </span>
@@ -527,23 +651,46 @@ export function OrdersPage() {
                         </div>
                     )}
 
-                    {orders.length > 0 && view === "card" && (
+                    {displayedOrders.length > 0 && view === "card" && (
                         <div className={`grid gap-4 transition-opacity sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 ${loading ? "pointer-events-none opacity-60" : ""}`}>
-                            {orders.map((o) => {
+                            {displayedOrders.map((o) => {
                                 const depCountry = orderDepartureCountry(o)
                                 const countries = orderTargetCountries(o)
                                 const urgency = orderUrgency(o)
+                                const selected = selectedIds.has(o.id)
                                 return (
                                 <Link key={o.id} to={`/orders/${o.id}`}>
-                                    <Card className="hover:border-primary/50 hover:shadow-md h-full cursor-pointer transition">
+                                    <Card
+                                        className={`hover:border-primary/50 hover:shadow-md h-full cursor-pointer transition ${
+                                            selected ? "border-primary ring-primary/30 ring-1" : ""
+                                        }`}
+                                    >
                                         <CardHeader className="pb-2">
                                             <div className="flex items-start justify-between gap-2">
-                                                <div className="min-w-0">
-                                                    <div className="truncate font-semibold">
-                                                        {orderDisplayTitle(o)}
-                                                    </div>
-                                                    <div className="text-muted-foreground text-xs">
-                                                        #{o.id.slice(0, 8)} · {fmtStamp(o.create_time)}
+                                                <div className="flex min-w-0 items-start gap-2">
+                                                    <span
+                                                        className="mt-0.5 inline-flex shrink-0 items-center p-0.5"
+                                                        onClick={(e) => {
+                                                            e.preventDefault()
+                                                            e.stopPropagation()
+                                                            toggleSelect(o.id)
+                                                        }}
+                                                    >
+                                                        <input
+                                                            type="checkbox"
+                                                            aria-label={`选择订单 ${orderDisplayTitle(o)}`}
+                                                            className="accent-primary size-4 cursor-pointer"
+                                                            checked={selected}
+                                                            onChange={() => {}}
+                                                        />
+                                                    </span>
+                                                    <div className="min-w-0">
+                                                        <div className="truncate font-semibold">
+                                                            {orderDisplayTitle(o)}
+                                                        </div>
+                                                        <div className="text-muted-foreground text-xs">
+                                                            #{o.id.slice(0, 8)} · {fmtStamp(o.create_time)}
+                                                        </div>
                                                     </div>
                                                 </div>
                                                 {o.cancelled_at ? <Badge variant="destructive">已取消</Badge> : null}
@@ -616,7 +763,9 @@ export function OrdersPage() {
                     )}
 
                     <div className="mt-4 flex items-center justify-between text-xs">
-                        <span className="text-muted-foreground">共 {total} 条</span>
+                        <span className="text-muted-foreground">
+                            {urgentOnly ? `本页预警 ${displayedOrders.length} 条 · ` : ""}共 {total} 条
+                        </span>
                         <div className="flex gap-2">
                             <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
                                 上一页
@@ -631,6 +780,49 @@ export function OrdersPage() {
                     </div>
                 </CardContent>
             </Card>
+
+            {selectedIds.size > 0 && (
+                <div className="bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur">
+                    <div className="flex items-center gap-2 text-sm">
+                        <span className="font-medium">已选 {selectedIds.size} 单</span>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            className="h-7 px-2 text-xs"
+                            disabled={batchRunning !== null || displayedOrders.length === 0}
+                            onClick={selectAllOnPage}
+                        >
+                            全选本页
+                        </Button>
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-muted-foreground h-7 px-2 text-xs"
+                            disabled={batchRunning !== null}
+                            onClick={clearSelection}
+                        >
+                            清空
+                        </Button>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                        {BATCH_ACTIONS.map((btn) => {
+                            const isRunning = batchRunning === btn.key
+                            return (
+                                <Button
+                                    key={btn.key}
+                                    size="sm"
+                                    variant="secondary"
+                                    disabled={batchRunning !== null}
+                                    onClick={() => runBatchAction(btn.key, btn.label)}
+                                >
+                                    {isRunning && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
+                                    {btn.label}
+                                </Button>
+                            )
+                        })}
+                    </div>
+                </div>
+            )}
         </div>
     )
 }

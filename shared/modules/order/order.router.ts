@@ -138,4 +138,22 @@ export const orderRoutes = {
             message?: string;
         },
     },
+    batchAction: {
+        path: "/batch-action",
+        request: {} as {
+            order_ids: string[];
+            action: "auto_allocate_accounts" | "auto_init_materials" | "auto_bind_forms" | "sync_visa_status" | "pack_materials";
+            auth?: string;
+        },
+        response: {} as {
+            success: boolean;
+            data?: {
+                total: number;
+                succeeded: number;
+                failed: number;
+                results: Array<{ order_id: string; ok: boolean; message: string }>;
+            };
+            message?: string;
+        },
+    },
 } as const;

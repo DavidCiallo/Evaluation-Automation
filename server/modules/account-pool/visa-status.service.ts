@@ -368,7 +368,7 @@ export async function applyVisaStatusUpdate(
     accountId: string,
     update: {
         status: VisaProgressStatus;
-        source: "email" | "manual";
+        source: "email" | "manual" | "auto";
         summary?: string;
         email_id?: string | null;
         email_from?: string | null;
@@ -391,7 +391,7 @@ export async function applyVisaStatusUpdate(
         id: nanoid(8),
         status: update.status,
         time: now,
-        source: update.source,
+        source: update.source as VisaStatusEvent["source"],
         email_id: update.email_id ?? null,
         email_from: update.email_from ?? null,
         email_subject: update.email_subject ?? null,
@@ -421,6 +421,81 @@ export async function applyVisaStatusUpdate(
     ).catch(() => {});
 
     return { updated: true };
+}
+
+function parseAppointmentTimestamp(actualPlace: string | null | undefined): number | null {
+    const raw = String(actualPlace || "").trim();
+    if (!raw) return null;
+    const m = raw.match(/(\d{4}-\d{2}-\d{2})(?:\s+(\d{1,2}):(\d{2}))?/);
+    if (!m) return null;
+    const datePart = m[1];
+    const hour = m[2] ? m[2].padStart(2, "0") : "00";
+    const minute = m[3] ?? "00";
+    const ts = Date.parse(`${datePart}T${hour}:${minute}:00`);
+    return Number.isFinite(ts) ? ts : null;
+}
+
+export async function autoCompleteSubmittedAccounts(hours = 48): Promise<{
+    scanned: number;
+    completed: number;
+    skipped_alert: number;
+    order_ids: string[];
+}> {
+    const orders = await orderRepo.find({}, { limit: 2000 });
+    const activeOrderIds = new Set(
+        orders
+            .filter((o) => !o.cancelled_at && !o.delete_time && !o.data?.standard?.stageWaivers?.completion)
+            .map((o) => o.id),
+    );
+    const allAccounts = await accountRepo.find({}, { limit: 5000 });
+    const candidates = allAccounts.filter(
+        (a) => activeOrderIds.has(a.order_id) && !a.archived && !a.delete_time && a.visa_status !== "completed",
+    );
+
+    const now = Date.now();
+    const thresholdMs = hours * 3600_000;
+    let scanned = 0;
+    let completed = 0;
+    let skipped_alert = 0;
+    const orderIdSet = new Set<string>();
+
+    for (const acc of candidates) {
+        scanned++;
+        const appointmentTs = parseAppointmentTimestamp(acc.actual_place);
+        if (appointmentTs === null) continue;
+        if (now - appointmentTs < thresholdMs) continue;
+        if (acc.visa_alert) {
+            skipped_alert++;
+            continue;
+        }
+        const summary =
+            hours === 48
+                ? "线下递签已满 48 小时，自动推为完结"
+                : `线下递签已满 ${hours} 小时，自动推为完结`;
+        const res = await applyVisaStatusUpdate(acc.id, {
+            status: "completed",
+            source: "auto",
+            summary,
+            matched_by: "rule",
+        });
+        if (res.updated) {
+            completed++;
+            orderIdSet.add(acc.order_id);
+        }
+    }
+
+    if (completed > 0 || skipped_alert > 0) {
+        console.log(
+            `[visa-status] autoCompleteSubmittedAccounts(${hours}h): scanned=${scanned}, completed=${completed}, skipped_alert=${skipped_alert}`,
+        );
+    }
+
+    return {
+        scanned,
+        completed,
+        skipped_alert,
+        order_ids: [...orderIdSet],
+    };
 }
 
 export async function syncVisaStatusFromEmails(opts?: {

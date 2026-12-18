@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import { Mail, Paperclip, RefreshCw, Search } from "lucide-react"
+import { Loader2, Mail, Paperclip, RefreshCw, Search, Sparkles } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Button } from "@/client/components/ui/button"
 import { Input } from "@/client/components/ui/input"
@@ -26,6 +26,7 @@ interface NamailMail {
     unread: boolean
     text?: string
     html?: string
+    attachments?: any[]
 }
 
 export function NamailTab({ auth }: { auth: string }) {
@@ -38,6 +39,49 @@ export function NamailTab({ auth }: { auth: string }) {
     const [loadingAccs, setLoadingAccs] = useState(false)
     const [loadingMails, setLoadingMails] = useState(false)
     const [loadingDetail, setLoadingDetail] = useState(false)
+    const [retriggering, setRetriggering] = useState(false)
+
+    const handleRetriggerAI = async () => {
+        if (!selectedMail || retriggering) return
+        const account = selectedMail.account || selectedAcc
+        const mailId = selectedMail.id
+        setRetriggering(true)
+        try {
+            const res = await fetch("/api/automation/emit", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    token: auth,
+                    Authorization: auth,
+                },
+                body: JSON.stringify({
+                    type: "email.received",
+                    source: "namail",
+                    payload: {
+                        account,
+                        mail_id: mailId,
+                        subject: selectedMail.subject,
+                        from: selectedMail.from,
+                        to: selectedMail.to || selectedMail.address || account,
+                        text: selectedMail.text || "",
+                        html: selectedMail.html || "",
+                        attachments: selectedMail.attachments || [],
+                    },
+                    dedupe_key: `namail_manual:${account}:${mailId}:${Date.now()}`,
+                    auth,
+                }),
+            })
+            const json = await res.json()
+            if (!res.ok || !json?.success) {
+                throw new Error(json?.message || `HTTP ${res.status}`)
+            }
+            toast.success("已重新触发 AI 入库，可在「自动化引擎 → 事件流日志」查看结果")
+        } catch (e: any) {
+            toast.error(`重新触发 AI 入库失败：${e?.message || ""}`)
+        } finally {
+            setRetriggering(false)
+        }
+    }
 
     const loadAccounts = async () => {
         setLoadingAccs(true)
@@ -216,7 +260,23 @@ export function NamailTab({ auth }: { auth: string }) {
                 ) : (
                     <>
                         <div className="space-y-1 border-b p-3">
-                            <div className="text-sm font-semibold">{selectedMail.subject || "（无主题）"}</div>
+                            <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0 text-sm font-semibold">{selectedMail.subject || "（无主题）"}</div>
+                                <Button
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
+                                    disabled={retriggering || loadingDetail}
+                                    onClick={() => void handleRetriggerAI()}
+                                >
+                                    {retriggering ? (
+                                        <Loader2 className="size-3.5 animate-spin" />
+                                    ) : (
+                                        <Sparkles className="size-3.5" />
+                                    )}
+                                    重新触发 AI 入库
+                                </Button>
+                            </div>
                             <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
                                 <span>发件人：{selectedMail.from}</span>
                                 <span>收件人：{selectedMail.to}</span>
