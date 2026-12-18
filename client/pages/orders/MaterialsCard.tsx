@@ -26,12 +26,27 @@ import {
 } from "lucide-react";
 import {
     STANDARD_PLUGIN_ID,
+    MATERIAL_CATEGORIES,
     buildDefaultMaterialItems,
+    type MaterialClassificationMethod,
     type OrderCustomerInfo,
     type OrderMaterialItem,
     type OrderMaterialStatus,
     type StandardPluginData,
 } from "../../../shared/modules/order/plugins/standard.manifest";
+
+function formatDateTime(ts: number): string {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+const CLASSIFIED_BY_META: Partial<Record<MaterialClassificationMethod, { label: string; cls: string }>> = {
+    vision: { label: "AI 视觉", cls: "border-violet-200 bg-violet-50 text-violet-700" },
+    pdf_llm: { label: "AI PDF", cls: "border-sky-200 bg-sky-50 text-sky-700" },
+    pdf_rule: { label: "规则识别", cls: "border-zinc-200 bg-zinc-50 text-zinc-600" },
+    filename: { label: "规则识别", cls: "border-zinc-200 bg-zinc-50 text-zinc-600" },
+};
 
 const STATUS_META: Record<
     OrderMaterialStatus,
@@ -143,6 +158,32 @@ export function MaterialsCard({
         await saveMap({ ...matMap, [cid]: items.filter((it) => it.id !== itemId) });
     };
 
+    const markAllReady = async (cid: string) => {
+        const items = matMap[cid] || [];
+        if (items.length === 0) return;
+        const now = Date.now();
+        const nextItems = items.map((it) =>
+            it.status === "ready" ? it : { ...it, status: "ready" as OrderMaterialStatus, updated_at: now },
+        );
+        await saveMap({ ...matMap, [cid]: nextItems });
+        toast.success("已将该客户全部材料标为就绪");
+    };
+
+    const recategorizeItem = async (cid: string, itemId: string, nextCategory: string) => {
+        const items = matMap[cid] || [];
+        const nextItems = items.map((it) =>
+            it.id === itemId
+                ? {
+                      ...it,
+                      name: nextCategory,
+                      classified_by: "manual" as MaterialClassificationMethod,
+                      updated_at: Date.now(),
+                  }
+                : it,
+        );
+        await saveMap({ ...matMap, [cid]: nextItems });
+    };
+
     const handleUpload = async (cid: string, itemId: string, file: File) => {
         setUploadingId(itemId);
         try {
@@ -233,11 +274,34 @@ export function MaterialsCard({
                 payload: { files: uploaded },
                 auth,
             });
-            const classified: Array<{ filename: string; url: string; category: string }> =
-                clsRes?.data?.result?.items || uploaded.map((u) => ({ ...u, category: "其他材料" }));
+            const classified: Array<{
+                filename: string;
+                url: string;
+                category: string;
+                method?: MaterialClassificationMethod;
+                extracted?:
+                    | { kind: "appointment"; actual_place?: string; city?: string; applicants?: any[] }
+                    | {
+                          kind: "passport";
+                          surname_pinyin?: string;
+                          givenname_pinyin?: string;
+                          passport_no?: string;
+                          dob?: string;
+                          gender?: string;
+                          passport_expiry?: string;
+                      };
+            }> = clsRes?.data?.result?.items || uploaded.map((u) => ({ ...u, category: "其他材料", method: "fallback" as const }));
 
             const existing = [...(matMap[cid] || [])];
+            const extractedNotes: string[] = [];
             for (const item of classified) {
+                if (item.extracted?.kind === "appointment") {
+                    const summary = item.extracted.actual_place || item.extracted.city;
+                    if (summary) extractedNotes.push(`已识别预约单：${summary}`);
+                } else if (item.extracted?.kind === "passport" && item.extracted.passport_no) {
+                    extractedNotes.push(`已识别护照号：${item.extracted.passport_no}`);
+                }
+
                 const hitIdx = existing.findIndex(
                     (it) =>
                         (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
@@ -249,6 +313,7 @@ export function MaterialsCard({
                         file_url: item.url,
                         file_name: item.filename,
                         status: "ready",
+                        ...(item.method ? { classified_by: item.method } : {}),
                         updated_at: Date.now(),
                     };
                 } else {
@@ -258,12 +323,17 @@ export function MaterialsCard({
                         status: "ready",
                         file_url: item.url,
                         file_name: item.filename,
+                        ...(item.method ? { classified_by: item.method } : {}),
                         updated_at: Date.now(),
                     });
                 }
             }
             await saveMap({ ...matMap, [cid]: existing });
-            toast.success(`已智能识别并归档 ${classified.length} 份材料`);
+            toast.success(
+                extractedNotes.length > 0
+                    ? `已智能识别并归档 ${classified.length} 份材料（${extractedNotes.join("；")}）`
+                    : `已智能识别并归档 ${classified.length} 份材料`,
+            );
         } catch (e: any) {
             toast.error(`批量识别失败: ${e?.message || "未知错误"}`);
         } finally {
@@ -340,6 +410,25 @@ export function MaterialsCard({
                     )}
                 </div>
             </CardHeader>
+            {(std.materials_ready_at || std.materials_zip_url) && (
+                <div className="mx-6 mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs">
+                    {std.materials_ready_at && (
+                        <span className="text-muted-foreground">
+                            材料齐备于 {formatDateTime(std.materials_ready_at)}
+                        </span>
+                    )}
+                    {std.materials_visago_pushed_at ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
+                            <CheckCircle2 className="size-3" />
+                            已推送 VisaGo · {formatDateTime(std.materials_visago_pushed_at)}
+                        </span>
+                    ) : std.materials_zip_url ? (
+                        <span className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] text-zinc-500">
+                            未推送 VisaGo
+                        </span>
+                    ) : null}
+                </div>
+            )}
             <CardContent className="space-y-4">
                 {customers.length === 0 ? (
                     <p className="text-muted-foreground text-sm">尚无客户名单，请先确认订单信息。</p>
@@ -361,9 +450,22 @@ export function MaterialsCard({
                                             <span className="text-muted-foreground text-xs">{c.destination}</span>
                                         )}
                                     </div>
-                                    <span className="text-muted-foreground text-xs">
-                                        {items.length > 0 ? `${cReady}/${items.length} 就绪` : "未初始化"}
-                                    </span>
+                                    <div className="flex items-center gap-2">
+                                        {items.length > 0 && cReady < items.length && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-6 px-2 text-[11px]"
+                                                onClick={() => markAllReady(c.id)}
+                                                disabled={saving}
+                                            >
+                                                全部标为就绪
+                                            </Button>
+                                        )}
+                                        <span className="text-muted-foreground text-xs">
+                                            {items.length > 0 ? `${cReady}/${items.length} 就绪` : "未初始化"}
+                                        </span>
+                                    </div>
                                 </div>
 
                                 {items.length > 0 && (
@@ -371,6 +473,11 @@ export function MaterialsCard({
                                         {items.map((it) => {
                                             const meta = STATUS_META[it.status] || STATUS_META.pending;
                                             const Icon = meta.Icon;
+                                            const clsBadge = it.classified_by ? CLASSIFIED_BY_META[it.classified_by] : undefined;
+                                            const showCategorySelect = it.name === "其他材料" || Boolean(it.file_url);
+                                            const categoryOptions: string[] = MATERIAL_CATEGORIES.includes(it.name as any)
+                                                ? [...MATERIAL_CATEGORIES]
+                                                : [it.name, ...MATERIAL_CATEGORIES];
                                             return (
                                                 <div
                                                     key={it.id}
@@ -379,7 +486,39 @@ export function MaterialsCard({
                                                     <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                                                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                                             <FileText className="text-muted-foreground size-3.5 shrink-0" />
-                                                            <span className="truncate font-medium">{it.name}</span>
+                                                            {showCategorySelect ? (
+                                                                <select
+                                                                    value={it.name}
+                                                                    disabled={saving}
+                                                                    title="点击快速调整材料类别"
+                                                                    onChange={(e) => {
+                                                                        const nextVal = e.target.value;
+                                                                        if (nextVal && nextVal !== it.name) {
+                                                                            recategorizeItem(c.id, it.id, nextVal);
+                                                                        }
+                                                                    }}
+                                                                    className={`h-6 max-w-[160px] cursor-pointer rounded border bg-background px-1.5 text-xs font-medium outline-none transition-colors ${
+                                                                        it.name === "其他材料"
+                                                                            ? "border-amber-300 text-amber-800 hover:border-amber-400"
+                                                                            : "border-transparent hover:border-input"
+                                                                    }`}
+                                                                >
+                                                                    {categoryOptions.map((cat) => (
+                                                                        <option key={cat} value={cat}>
+                                                                            {cat}
+                                                                        </option>
+                                                                    ))}
+                                                                </select>
+                                                            ) : (
+                                                                <span className="truncate font-medium">{it.name}</span>
+                                                            )}
+                                                            {clsBadge && (
+                                                                <span
+                                                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${clsBadge.cls}`}
+                                                                >
+                                                                    {clsBadge.label}
+                                                                </span>
+                                                            )}
                                                             {it.scope === "country" && (
                                                                 <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700">
                                                                     国家专属{it.country ? ` · ${it.country}` : ""}

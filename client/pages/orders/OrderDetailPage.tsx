@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, useParams } from "react-router-dom"
-import { ArrowLeft, Check, Link2, Merge, MessageSquare, RefreshCw, Users, MessageCircle } from "lucide-react"
+import { AlertTriangle, ArrowLeft, Check, Link2, Merge, MessageSquare, RefreshCw, Users, MessageCircle } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -16,10 +16,11 @@ import { Skeleton } from "@/client/components/ui/skeleton"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/client/components/ui/dialog"
 import { Input } from "@/client/components/ui/input"
 import { ConversationDTO } from "../../../shared/modules/conversation/conversation.entity"
-import { conversationApi, jobApi, orderApi, workbenchApi } from "@/client/api/instance"
+import { accountPoolApi, conversationApi, jobApi, orderApi, workbenchApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
 import type { OrderDTO } from "../../../shared/modules/order/order.entity"
 import type { JobDTO } from "../../../shared/modules/job/job.entity"
+import type { PoolAccountDTO } from "../../../shared/modules/account-pool/account-pool.entity"
 import type { FormAssignment } from "../../../shared/modules/order/plugins/standard.manifest"
 import { ensureClientPluginsRegistered } from "./plugins/index"
 import { getEnabledClientOrderPlugins } from "./plugin-registry"
@@ -155,6 +156,8 @@ export function OrderDetailPage() {
     const [mergePage, setMergePage] = useState(1)
     const [mergeTotal, setMergeTotal] = useState(0)
     const [merging, setMerging] = useState(false)
+    const [poolAccounts, setPoolAccounts] = useState<PoolAccountDTO[]>([])
+    const [clearingAlertId, setClearingAlertId] = useState<string | null>(null)
 
     const openLink = async () => {
         setLinkOpen(true)
@@ -316,6 +319,38 @@ export function OrderDetailPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [params.id])
 
+    const loadPoolAccounts = async (orderId: string) => {
+        try {
+            const res: any = await accountPoolApi.list({ order_id: orderId, auth })
+            setPoolAccounts((res?.data?.list as PoolAccountDTO[]) || [])
+        } catch {
+            /* 账号预警拉取失败时不阻塞订单主视图 */
+        }
+    }
+
+    useEffect(() => {
+        if (!order?.id) {
+            setPoolAccounts([])
+            return
+        }
+        loadPoolAccounts(order.id)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [order?.id, order?.version])
+
+    const clearVisaAlert = async (acc: PoolAccountDTO) => {
+        if (!order) return
+        setClearingAlertId(acc.id)
+        try {
+            await accountPoolApi.upsert({ id: acc.id, clear_visa_alert: true, auth })
+            toast.success("已标记处理")
+            await Promise.all([loadPoolAccounts(order.id), load()])
+        } catch (e: any) {
+            toast.error(`标记失败: ${e?.message || ""}`)
+        } finally {
+            setClearingAlertId(null)
+        }
+    }
+
     useEffect(() => {
         if (!jobPending) return
         const id = setInterval(async () => {
@@ -353,6 +388,24 @@ export function OrderDetailPage() {
 
     const clientPlugins = getEnabledClientOrderPlugins()
     const remarks = [...(order.remarks || [])].sort((a, b) => b.time - a.time)
+    const visaAlertAccounts = poolAccounts.filter((a) => !!a.visa_alert)
+    const latestSlaWarning = (() => {
+        for (const r of remarks) {
+            if (!r.content || !r.content.includes("[SLA 预警")) continue
+            const lines = r.content
+                .split(/\r?\n/)
+                .map((line) => line.trim())
+                .filter((line) => line.includes("[SLA 预警"))
+            if (lines.length > 0) {
+                return { text: lines[lines.length - 1], time: r.time }
+            }
+        }
+        return null
+    })()
+    const hasUrgentAlerts = visaAlertAccounts.length > 0 || !!latestSlaWarning
+    const hasSevereVisaAlert = visaAlertAccounts.some((a) =>
+        /拒签|拒绝|取消|refus|reject|cancel/i.test(a.visa_alert?.message || ""),
+    )
 
     const activeChat = relatedChats.find((c) => c.id === activeChatId)
 
@@ -496,6 +549,103 @@ export function OrderDetailPage() {
                 )}
             </div>
 
+            {hasUrgentAlerts && (
+                <div
+                    className={`space-y-2.5 rounded-lg border px-4 py-3 ${
+                        hasSevereVisaAlert
+                            ? "border-red-500/50 bg-red-500/5"
+                            : "border-amber-500/50 bg-amber-500/5"
+                    }`}
+                >
+                    <div
+                        className={`flex items-center gap-2 text-xs font-semibold ${
+                            hasSevereVisaAlert
+                                ? "text-red-700 dark:text-red-400"
+                                : "text-amber-700 dark:text-amber-400"
+                        }`}
+                    >
+                        <AlertTriangle className="size-4 shrink-0" />
+                        <span>紧急预警（共 {visaAlertAccounts.length + (latestSlaWarning ? 1 : 0)} 项）</span>
+                    </div>
+
+                    <div className="space-y-2">
+                        {visaAlertAccounts.map((acc) => {
+                            const alert = acc.visa_alert!
+                            const severe = /拒签|拒绝|取消|refus|reject|cancel/i.test(alert.message || "")
+                            return (
+                                <div
+                                    key={acc.id}
+                                    className={`flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs ${
+                                        severe
+                                            ? "border-red-500/40 bg-red-500/10 text-red-900 dark:text-red-200"
+                                            : "border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200"
+                                    }`}
+                                >
+                                    <div className="min-w-0 flex-1 space-y-0.5">
+                                        <div className="flex flex-wrap items-center gap-1.5 font-medium">
+                                            <span>{alert.message}</span>
+                                            <span className="text-muted-foreground font-normal">
+                                                · {acc.label || `账号 ${acc.seq}`}
+                                                {acc.email ? `（${acc.email}）` : ""}
+                                            </span>
+                                        </div>
+                                        {alert.email_subject && (
+                                            <div className="text-muted-foreground truncate text-[11px]">
+                                                原邮件：{alert.email_subject}
+                                                {alert.time ? ` · ${fmtStamp(alert.time)}` : ""}
+                                            </div>
+                                        )}
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-7 px-2.5 text-xs"
+                                            onClick={() => scrollToStage("visa_status")}
+                                        >
+                                            跳转签证状态
+                                        </Button>
+                                        <Button
+                                            type="button"
+                                            size="sm"
+                                            variant={severe ? "destructive" : "secondary"}
+                                            className="h-7 px-2.5 text-xs"
+                                            disabled={clearingAlertId === acc.id}
+                                            onClick={() => clearVisaAlert(acc)}
+                                        >
+                                            {clearingAlertId === acc.id ? "处理中…" : "标记已处理"}
+                                        </Button>
+                                    </div>
+                                </div>
+                            )
+                        })}
+
+                        {latestSlaWarning && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                    <div className="font-medium break-words">{latestSlaWarning.text}</div>
+                                    {latestSlaWarning.time && (
+                                        <div className="text-muted-foreground text-[11px]">
+                                            记录于 {new Date(latestSlaWarning.time).toLocaleString("zh-CN", { hour12: false })}
+                                        </div>
+                                    )}
+                                </div>
+                                <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-7 shrink-0 px-2.5 text-xs"
+                                    onClick={() => scrollToStage("materials")}
+                                >
+                                    跳转材料准备
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            )}
+
             {order.stages && order.stages.length > 0 && (
                 <Card>
                     <CardContent className="space-y-3 pt-4 pb-3">
@@ -616,7 +766,7 @@ export function OrderDetailPage() {
                 <div id="stage-visa_status" className="grid scroll-mt-4 items-stretch gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">
                         <span id="stage-completion" className="scroll-mt-4" />
-                        <VisaStatusCard orderId={order.id} reload={load} />
+                        <VisaStatusCard orderId={order.id} orderVersion={order.version} reload={load} />
                         <StageNote order={order} stage="visa_status" auth={auth} reload={load} />
                     </div>
                     <Card>

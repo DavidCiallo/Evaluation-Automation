@@ -59,12 +59,13 @@ class VisagoClient {
         return c.intervalMs > 0 ? c.intervalMs : 3600_000;
     }
 
-    private async login(): Promise<string> {
+    private async login(signal?: AbortSignal): Promise<string> {
         const c = conf();
         const res = await fetch(`${c.base}/api/auth/login`, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ identify: { email: c.email, password: c.password } }),
+            ...(signal ? { signal } : {}),
         });
         const json: any = await res.json().catch(() => null);
         const token = json?.data?.token;
@@ -99,6 +100,70 @@ class VisagoClient {
         if (Array.isArray(data)) return data;
         return Array.isArray(data?.orders) ? data.orders : [];
     }
+
+    async pushOrderProgress(
+        visagoOrderId: string,
+        patch: {
+            actual_place?: string;
+            visa_status?: string;
+            zip_url?: string;
+            zip_name?: string;
+            note?: string;
+        },
+    ): Promise<{ ok: boolean; error?: string }> {
+        const orderId = String(visagoOrderId || "").trim();
+        if (!orderId) return { ok: false, error: "visagoOrderId is required" };
+        const c = conf();
+        if (!c.base) return { ok: false, error: "VisaGo 未配置" };
+        try {
+            const hasCreds = !!c.email && !!c.password;
+            if (hasCreds && !this.token) {
+                await this.login(AbortSignal.timeout(8000));
+            }
+            const call = async (token: string) => {
+                const headers: Record<string, string> = { "Content-Type": "application/json" };
+                if (token) headers.token = token;
+                const payload: Record<string, any> = { visago_order_id: orderId, ...patch };
+                if (token) payload.auth = token;
+                const res = await fetch(`${c.base}/api/visa/ea-sync`, {
+                    method: "POST",
+                    headers,
+                    body: JSON.stringify(payload),
+                    signal: AbortSignal.timeout(8000),
+                });
+                const json: any = await res.json().catch(() => null);
+                return { ok: res.ok, status: res.status, json };
+            };
+            let r = await call(this.token);
+            if (
+                hasCreds &&
+                (r.status === 401 ||
+                    (r.json?.success === false && /token|authorization/i.test(String(r.json?.message || ""))))
+            ) {
+                await this.login(AbortSignal.timeout(8000));
+                r = await call(this.token);
+            }
+            if (!r.ok || r.json?.success === false) {
+                return { ok: false, error: r.json?.message || `HTTP ${r.status}` };
+            }
+            return { ok: true };
+        } catch (e: any) {
+            return { ok: false, error: e?.message || String(e) };
+        }
+    }
 }
 
 export const visagoClient = new VisagoClient();
+
+export async function pushOrderProgress(
+    visagoOrderId: string,
+    patch: {
+        actual_place?: string;
+        visa_status?: string;
+        zip_url?: string;
+        zip_name?: string;
+        note?: string;
+    },
+): Promise<{ ok: boolean; error?: string }> {
+    return visagoClient.pushOrderProgress(visagoOrderId, patch);
+}

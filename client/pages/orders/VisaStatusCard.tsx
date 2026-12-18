@@ -33,9 +33,11 @@ function fmtTime(ts: number | null | undefined): string {
 
 export function VisaStatusCard({
     orderId,
+    orderVersion,
     reload,
 }: {
     orderId: string
+    orderVersion?: number
     reload?: () => void
 }) {
     const auth = getAuth()
@@ -58,9 +60,9 @@ export function VisaStatusCard({
     }
 
     useEffect(() => {
-        if (orderId) load()
+        if (orderId) load(accounts.length > 0)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [orderId])
+    }, [orderId, orderVersion])
 
     const save = async (id: string, patch: Record<string, unknown>, okMsg?: string) => {
         setBusy(true)

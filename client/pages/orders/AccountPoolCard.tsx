@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Eye, EyeOff, KeyRound, Plus, Trash2, X } from "lucide-react"
+import { AlertTriangle, Eye, EyeOff, KeyRound, Plus, Trash2, X } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import { Card, CardHeader, CardTitle, CardDescription, CardContent } from "@/client/components/ui/card"
@@ -302,6 +302,49 @@ export function AccountPoolCard({
                                 <Trash2 className="size-3.5" />
                             </Button>
                         </div>
+
+                        {a.visa_alert && (() => {
+                            const severe = /拒签|拒绝|取消|refus|reject|cancel/i.test(a.visa_alert.message || "")
+                            return (
+                                <div
+                                    className={`flex flex-wrap items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs ${
+                                        severe
+                                            ? "border-red-500/40 bg-red-500/10 text-red-800 dark:text-red-300"
+                                            : "border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+                                    }`}
+                                >
+                                    <AlertTriangle className="size-3.5 shrink-0" />
+                                    <div className="min-w-0 flex-1">
+                                        <span className="font-medium">{a.visa_alert.message}</span>
+                                        {a.visa_alert.email_subject && (
+                                            <span className="text-muted-foreground ml-2 truncate text-[11px]">
+                                                · {a.visa_alert.email_subject}
+                                            </span>
+                                        )}
+                                    </div>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="outline"
+                                        className="h-6 shrink-0 px-2 text-[11px]"
+                                        disabled={busy}
+                                        onClick={() =>
+                                            run(
+                                                () =>
+                                                    accountPoolApi.upsert({
+                                                        id: a.id,
+                                                        clear_visa_alert: true,
+                                                        auth,
+                                                    }),
+                                                "已标记处理",
+                                            )
+                                        }
+                                    >
+                                        标记已处理
+                                    </Button>
+                                </div>
+                            )
+                        })()}
 
                         <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
                             <div className="space-y-1">

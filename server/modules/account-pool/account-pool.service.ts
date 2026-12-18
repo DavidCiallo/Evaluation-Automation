@@ -17,6 +17,7 @@ import { effectiveCustomers } from "../../../shared/modules/order/plugins/standa
 import type { OrderCustomerInfo } from "../../../shared/modules/order/plugins/standard.manifest";
 import { buildSnapshot } from "../confirmation/confirmation.service";
 import { emailClient } from "../../lib/email-client";
+import { pushOrderProgress } from "../../lib/visago-client";
 import { appendRemark } from "../order/order.service";
 
 const repo: Repository<PoolAccountEntity> = Repository.instance("AccountPool");
@@ -344,6 +345,20 @@ export async function upsertAccount(
                 }),
             )
             .catch(() => {});
+        try {
+            void orderRepo
+                .findOne({ id: row.order_id })
+                .then((order) => {
+                    const extId = String(order?.external_id || "").trim();
+                    if (!extId) return;
+                    return pushOrderProgress(extId, { actual_place: nextActual });
+                })
+                .catch((e) => {
+                    console.warn("[account-pool] pushOrderProgress(actual_place) failed:", e);
+                });
+        } catch (e) {
+            console.warn("[account-pool] pushOrderProgress(actual_place) failed:", e);
+        }
     }
 
     return next;

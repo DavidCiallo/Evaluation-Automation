@@ -928,6 +928,14 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 }
             }
 
+            let visagoPushedAt: number | null = null;
+            if (pushedToVisaGo) {
+                visagoPushedAt = Date.now();
+                await ctx.setPluginData(STANDARD_PLUGIN_ID, {
+                    materials_visago_pushed_at: visagoPushedAt,
+                });
+            }
+
             const { emitEvent } = await import("../../../automation/automation.service");
             void emitEvent({
                 type: "material.packed",
@@ -941,14 +949,15 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 zip_name: zipFilename,
                 file_count: entries.length,
                 pushed_to_visago: pushedToVisaGo,
+                materials_visago_pushed_at: visagoPushedAt,
             };
         },
 
         "classify-materials": async (_order: OrderEntity, payload: any) => {
             const fs = await import("fs");
             const path = await import("path");
-            const { extractPdfText } = await import("../../../../lib/vfs-pdf");
-            const { isLlmConfigured, llmChat } = await import("../../../../lib/llm");
+            const { extractPdfText, parseVfsAppointmentPdf } = await import("../../../../lib/vfs-pdf");
+            const { isLlmConfigured, llmChat, extractJson } = await import("../../../../lib/llm");
 
             const files = Array.isArray(payload?.files) ? payload.files : [];
             const MATERIAL_CATEGORIES = [
@@ -964,6 +973,36 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 "身份/亲属证明",
                 "其他材料",
             ] as const;
+
+            type ClassifyMethod = "filename" | "pdf_rule" | "pdf_llm" | "vision" | "fallback";
+            type ExtractedAppointment = {
+                kind: "appointment";
+                actual_place: string;
+                city: string;
+                applicants: Array<{
+                    name: string;
+                    reference_number: string;
+                    passport_no: string;
+                    appointment_time: string;
+                    visa_category: string;
+                }>;
+            };
+            type ExtractedPassport = {
+                kind: "passport";
+                surname_pinyin?: string;
+                givenname_pinyin?: string;
+                passport_no?: string;
+                dob?: string;
+                gender?: string;
+                passport_expiry?: string;
+            };
+            type ClassifiedItem = {
+                filename: string;
+                url: string;
+                category: string;
+                method: ClassifyMethod;
+                extracted?: ExtractedAppointment | ExtractedPassport;
+            };
 
             const FILENAME_RULES: Array<[RegExp, string]> = [
                 [/护照|passport/i, "护照首页"],
@@ -990,6 +1029,51 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 [/travel\s*itinerary|day\s*1[\s\S]{0,120}day\s*2|行程单|行程安排/i, "行程单"],
                 [/resident\s*identity|marriage\s*certificate|birth\s*certificate|户口本|身份证|结婚证|出生证明|亲属关系证明/i, "身份/亲属证明"],
             ];
+
+            const CITY_ALIASES: Array<[RegExp, string]> = [
+                [/\bBeijing\b|北京/i, "北京"],
+                [/\bShanghai\b|上海/i, "上海"],
+                [/\bGuangzhou\b|广州/i, "广州"],
+                [/\bChengdu\b|成都/i, "成都"],
+                [/\bShenyang\b|沈阳/i, "沈阳"],
+                [/\bWuhan\b|武汉/i, "武汉"],
+                [/\bChangsha\b|长沙/i, "长沙"],
+                [/\bChongqing\b|重庆/i, "重庆"],
+                [/\bNanjing\b|南京/i, "南京"],
+                [/\bHangzhou\b|杭州/i, "杭州"],
+                [/\bShenzhen\b|深圳/i, "深圳"],
+                [/\bXi'?an\b|西安/i, "西安"],
+                [/\bKunming\b|昆明/i, "昆明"],
+                [/\bFuzhou\b|福州/i, "福州"],
+                [/\bJinan\b|济南/i, "济南"],
+                [/\bLondon\b|伦敦/i, "伦敦"],
+                [/\bManchester\b|曼彻斯特/i, "曼彻斯特"],
+                [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
+            ];
+
+            const extractTlsFallback = (rawText: string): { actual_place: string; city: string } => {
+                const txt = String(rawText || "");
+                let city = "";
+                for (const [re, label] of CITY_ALIASES) {
+                    if (re.test(txt)) {
+                        city = label;
+                        break;
+                    }
+                }
+                let dateStr = "";
+                const mIso = txt.match(/(20\d{2})[-/](\d{1,2})[-/](\d{1,2})(?:\s+(\d{1,2}:\d{2}))?/);
+                const mDmy = txt.match(/(\d{1,2})[-/](\d{1,2})[-/](20\d{2})(?:\s+(\d{1,2}:\d{2}))?/);
+                const mCn = txt.match(/(20\d{2})年(\d{1,2})月(\d{1,2})日(?:\s*(\d{1,2}:\d{2}))?/);
+                if (mIso) {
+                    dateStr = `${mIso[1]}-${mIso[2].padStart(2, "0")}-${mIso[3].padStart(2, "0")}${mIso[4] ? ` ${mIso[4]}` : ""}`;
+                } else if (mDmy) {
+                    dateStr = `${mDmy[3]}-${mDmy[2].padStart(2, "0")}-${mDmy[1].padStart(2, "0")}${mDmy[4] ? ` ${mDmy[4]}` : ""}`;
+                } else if (mCn) {
+                    dateStr = `${mCn[1]}-${mCn[2].padStart(2, "0")}-${mCn[3].padStart(2, "0")}${mCn[4] ? ` ${mCn[4]}` : ""}`;
+                }
+                const actual_place = [dateStr, city].filter(Boolean).join(" ").trim();
+                return { actual_place, city };
+            };
 
             const uploadsDir = path.join(process.cwd(), "data", "uploads");
             const mediaDir = path.join(process.cwd(), "data", "media");
@@ -1043,102 +1127,220 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             };
             const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
 
-            const classifyOne = async (f: any) => {
+            const classifyOne = async (f: any): Promise<ClassifiedItem> => {
                 const name = String(f?.filename || f?.name || "").trim();
                 const url = String(f?.url || "");
                 let category = "其他材料";
+                let method: ClassifyMethod = "fallback";
 
                 // Tier 1 (0ms): 文件名关键词匹配
                 for (const [re, cat] of FILENAME_RULES) {
                     if (re.test(name)) {
                         category = cat;
+                        method = "filename";
                         break;
                     }
                 }
-                if (category !== "其他材料") {
-                    return { filename: name, url, category };
-                }
 
                 const diskPath = resolveDiskPath(f);
-                if (!diskPath) {
-                    return { filename: name, url, category };
-                }
                 const ext = path.extname(name || diskPath).toLowerCase();
+                let cachedPdfBuf: Buffer | null = null;
+                let cachedPdfText: string | null = null;
+                let cachedImageDataUrl: string | null = null;
 
-                // Tier 2: PDF 正文提取 -> 关键词 -> LLM 兜底
-                if (ext === ".pdf") {
-                    try {
-                        const buf = fs.readFileSync(diskPath);
-                        const extracted = extractPdfText(buf).replace(/\s+/g, " ").trim();
-                        if (extracted.length > 20) {
-                            for (const [re, cat] of PDF_CONTENT_RULES) {
-                                if (re.test(extracted)) {
-                                    category = cat;
-                                    break;
+                const ensurePdf = () => {
+                    if (!diskPath || ext !== ".pdf") return null;
+                    if (!cachedPdfBuf) {
+                        cachedPdfBuf = fs.readFileSync(diskPath);
+                    }
+                    if (cachedPdfText === null) {
+                        cachedPdfText = extractPdfText(cachedPdfBuf).replace(/\s+/g, " ").trim();
+                    }
+                    return { buf: cachedPdfBuf, text: cachedPdfText };
+                };
+
+                const ensureImageDataUrl = () => {
+                    if (!diskPath || !IMAGE_MIME[ext]) return null;
+                    if (cachedImageDataUrl) return cachedImageDataUrl;
+                    const stat = fs.statSync(diskPath);
+                    if (stat.size > 0 && stat.size <= MAX_IMAGE_BYTES) {
+                        const b64 = fs.readFileSync(diskPath).toString("base64");
+                        cachedImageDataUrl = `data:${IMAGE_MIME[ext]};base64,${b64}`;
+                        return cachedImageDataUrl;
+                    }
+                    return null;
+                };
+
+                if (category === "其他材料" && diskPath) {
+                    // Tier 2: PDF 正文提取 -> 关键词 -> LLM 兜底
+                    if (ext === ".pdf") {
+                        try {
+                            const pdf = ensurePdf();
+                            if (pdf && pdf.text.length > 20) {
+                                for (const [re, cat] of PDF_CONTENT_RULES) {
+                                    if (re.test(pdf.text)) {
+                                        category = cat;
+                                        method = "pdf_rule";
+                                        break;
+                                    }
+                                }
+                                if (category === "其他材料" && llmReady) {
+                                    const reply = await llmChat(
+                                        [
+                                            {
+                                                role: "system",
+                                                content: `你是签证材料分类助手。请根据 PDF 文本片段，从以下类别中选择最匹配的一个，只回复类别名称本身：${MATERIAL_CATEGORIES.join("、")}`,
+                                            },
+                                            {
+                                                role: "user",
+                                                content: `文件名：${name}\n正文片段：\n${pdf.text.slice(0, 1500)}`,
+                                            },
+                                        ],
+                                        { temperature: 0, maxTokens: 100 },
+                                    );
+                                    const matched = matchCategory(reply);
+                                    if (matched) {
+                                        category = matched;
+                                        method = "pdf_llm";
+                                    }
                                 }
                             }
-                            if (category === "其他材料" && llmReady) {
+                        } catch {
+                            // gracefully fall back to 其他材料
+                        }
+                    } else if (IMAGE_MIME[ext] && llmReady) {
+                        // Tier 3: 图片多模态 Vision 识别（<= 4MB，任何异常静默降级）
+                        try {
+                            const dataUrl = ensureImageDataUrl();
+                            if (dataUrl) {
                                 const reply = await llmChat(
                                     [
                                         {
-                                            role: "system",
-                                            content: `你是签证材料分类助手。请根据 PDF 文本片段，从以下类别中选择最匹配的一个，只回复类别名称本身：${MATERIAL_CATEGORIES.join("、")}`,
-                                        },
-                                        {
                                             role: "user",
-                                            content: `文件名：${name}\n正文片段：\n${extracted.slice(0, 1500)}`,
+                                            content: [
+                                                {
+                                                    type: "text",
+                                                    text: `请判断这张签证申请材料图片属于以下哪一类，只回复类别名称本身：\n${MATERIAL_CATEGORIES.join("、")}`,
+                                                },
+                                                {
+                                                    type: "image_url",
+                                                    image_url: { url: dataUrl, detail: "low" },
+                                                },
+                                            ],
                                         },
                                     ],
-                                    { temperature: 0, maxTokens: 100 },
+                                    { temperature: 0, maxTokens: 200 },
                                 );
                                 const matched = matchCategory(reply);
-                                if (matched) category = matched;
+                                if (matched) {
+                                    category = matched;
+                                    method = "vision";
+                                }
+                            }
+                        } catch {
+                            // LLM endpoint may not support image_url; silently fall back to 其他材料
+                        }
+                    }
+                }
+
+                // Structured Auto-Extraction (additive, never blocks or fails classification)
+                let extracted: ExtractedAppointment | ExtractedPassport | undefined;
+                if (category === "签证申请表/预约单" && ext === ".pdf" && diskPath) {
+                    try {
+                        const pdf = ensurePdf();
+                        if (pdf) {
+                            const parsed = parseVfsAppointmentPdf(pdf.buf);
+                            const firstTime = parsed.applicants[0]?.appointment_time || "";
+                            let city = parsed.city || "";
+                            let actual_place = [firstTime, city].filter(Boolean).join(" ").trim();
+                            if (!actual_place || !city) {
+                                const fb = extractTlsFallback(parsed.raw_text || pdf.text);
+                                if (!city && fb.city) city = fb.city;
+                                if (!actual_place && fb.actual_place) actual_place = fb.actual_place;
+                                else if (firstTime && city && !actual_place.includes(city)) {
+                                    actual_place = `${firstTime} ${city}`.trim();
+                                }
+                            }
+                            if (actual_place || city || parsed.applicants.length > 0) {
+                                extracted = {
+                                    kind: "appointment",
+                                    actual_place,
+                                    city,
+                                    applicants: parsed.applicants,
+                                };
                             }
                         }
                     } catch {
-                        // gracefully fall back to 其他材料
+                        // non-fatal
                     }
-                    return { filename: name, url, category };
-                }
-
-                // Tier 3: 图片多模态 Vision 识别（<= 4MB，任何异常静默降级）
-                if (IMAGE_MIME[ext] && llmReady) {
+                } else if (category === "护照首页" && llmReady && diskPath) {
                     try {
-                        const stat = fs.statSync(diskPath);
-                        if (stat.size > 0 && stat.size <= MAX_IMAGE_BYTES) {
-                            const b64 = fs.readFileSync(diskPath).toString("base64");
-                            const dataUrl = `data:${IMAGE_MIME[ext]};base64,${b64}`;
-                            const reply = await llmChat(
-                                [
-                                    {
-                                        role: "user",
-                                        content: [
-                                            {
-                                                type: "text",
-                                                text: `请判断这张签证申请材料图片属于以下哪一类，只回复类别名称本身：\n${MATERIAL_CATEGORIES.join("、")}`,
-                                            },
-                                            {
-                                                type: "image_url",
-                                                image_url: { url: dataUrl, detail: "low" },
-                                            },
-                                        ],
-                                    },
-                                ],
-                                { temperature: 0, maxTokens: 200 },
-                            );
-                            const matched = matchCategory(reply);
-                            if (matched) category = matched;
+                        const passportPrompt =
+                            '请从护照首页中提取以下信息并以纯 JSON 返回（缺失字段留空字符串）：{"surname_pinyin":"","givenname_pinyin":"","passport_no":"","dob":"YYYY-MM-DD","gender":"M或F","passport_expiry":"YYYY-MM-DD"}';
+                        let reply = "";
+                        if (IMAGE_MIME[ext]) {
+                            const dataUrl = ensureImageDataUrl();
+                            if (dataUrl) {
+                                reply = await llmChat(
+                                    [
+                                        {
+                                            role: "user",
+                                            content: [
+                                                { type: "text", text: passportPrompt },
+                                                { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+                                            ],
+                                        },
+                                    ],
+                                    { temperature: 0, maxTokens: 200 },
+                                );
+                            }
+                        } else if (ext === ".pdf") {
+                            const pdf = ensurePdf();
+                            if (pdf && pdf.text.length > 20) {
+                                reply = await llmChat(
+                                    [
+                                        { role: "system", content: passportPrompt },
+                                        { role: "user", content: pdf.text.slice(0, 1500) },
+                                    ],
+                                    { temperature: 0, maxTokens: 200 },
+                                );
+                            }
+                        }
+                        const obj = extractJson(reply);
+                        if (obj && typeof obj === "object") {
+                            const clean = (v: any) => String(v ?? "").trim() || undefined;
+                            const p: ExtractedPassport = {
+                                kind: "passport",
+                                surname_pinyin: clean(obj.surname_pinyin),
+                                givenname_pinyin: clean(obj.givenname_pinyin),
+                                passport_no: clean(obj.passport_no),
+                                dob: clean(obj.dob),
+                                gender: clean(obj.gender),
+                                passport_expiry: clean(obj.passport_expiry),
+                            };
+                            if (
+                                p.surname_pinyin ||
+                                p.givenname_pinyin ||
+                                p.passport_no ||
+                                p.dob ||
+                                p.gender ||
+                                p.passport_expiry
+                            ) {
+                                extracted = p;
+                            }
                         }
                     } catch {
-                        // LLM endpoint may not support image_url; silently fall back to 其他材料
+                        // non-fatal
                     }
                 }
 
-                return { filename: name, url, category };
+                return extracted
+                    ? { filename: name, url, category, method, extracted }
+                    : { filename: name, url, category, method };
             };
 
             // 限制并发度为 3，保持返回顺序与输入一致
-            const items: Array<{ filename: string; url: string; category: string }> = new Array(files.length);
+            const items: ClassifiedItem[] = new Array(files.length);
             let cursor = 0;
             const concurrency = Math.min(3, Math.max(1, files.length));
             await Promise.all(

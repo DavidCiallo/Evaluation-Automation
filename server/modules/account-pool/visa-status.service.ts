@@ -1,6 +1,7 @@
 import { nanoid } from "nanoid";
 import Repository from "../../lib/repository";
 import { emailClient, type EmailDetail, type EmailListItem } from "../../lib/email-client";
+import { pushOrderProgress } from "../../lib/visago-client";
 import { isLlmConfigured, llmChat, extractJson } from "../../lib/llm";
 import { getIntegration, onIntegrationChanged } from "../../lib/integration-settings";
 import { extractEmailAddress } from "../email/email.service";
@@ -419,6 +420,21 @@ export async function applyVisaStatusUpdate(
         `【签证状态】${acct.label || `账号 ${acct.seq}`}（${acct.email || "未填邮箱"}）→ ${visaProgressLabel(update.status)}${extra ? `（${extra}）` : ""}`,
         "auto",
     ).catch(() => {});
+
+    try {
+        void orderRepo
+            .findOne({ id: acct.order_id })
+            .then((order) => {
+                const extId = String(order?.external_id || "").trim();
+                if (!extId) return;
+                return pushOrderProgress(extId, { visa_status: update.status });
+            })
+            .catch((e) => {
+                console.warn("[visa-status] pushOrderProgress(visa_status) failed:", e);
+            });
+    } catch (e) {
+        console.warn("[visa-status] pushOrderProgress(visa_status) failed:", e);
+    }
 
     return { updated: true };
 }

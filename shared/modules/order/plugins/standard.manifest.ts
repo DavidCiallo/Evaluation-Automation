@@ -108,6 +108,22 @@ export const MOCK_FORMS: string[] = [];
 
 export type OrderMaterialStatus = "pending" | "preparing" | "ready";
 
+export type MaterialClassificationMethod = "filename" | "pdf_rule" | "pdf_llm" | "vision" | "fallback" | "manual";
+
+export const MATERIAL_CATEGORIES = [
+    "护照首页",
+    "签证申请表/预约单",
+    "机票预订单",
+    "酒店预订单",
+    "行程单",
+    "在职/在读证明",
+    "银行流水",
+    "旅行保险",
+    "邀请函",
+    "身份/亲属证明",
+    "其他材料",
+] as const;
+
 export interface OrderMaterialItem {
     id: string;
     name: string;
@@ -120,6 +136,7 @@ export interface OrderMaterialItem {
     file_name?: string;
     note?: string;
     updated_at?: number;
+    classified_by?: MaterialClassificationMethod;
 }
 
 export const DEFAULT_MATERIAL_TEMPLATES: Record<string, Array<{ name: string; scope: "common" | "country" }>> = {
@@ -218,6 +235,7 @@ export interface StandardPluginData {
     materials_zip_url?: string;
     materials_zip_name?: string;
     materials_ready_at?: number;
+    materials_visago_pushed_at?: number | null;
 }
 
 export const standardManifest: OrderPluginManifest = {
