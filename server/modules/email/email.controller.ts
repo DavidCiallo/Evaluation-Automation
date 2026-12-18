@@ -167,6 +167,30 @@ async function scanLinks(request: any) {
     return { matched: await svc.scanCustomerLinks(Math.min(Number(request.limit || 100), 200)) };
 }
 
+async function namailAccounts() {
+    const { namailClient } = await import("../../lib/namail-client");
+    const list = await namailClient.getStatus();
+    list.sort((a, b) => (b.lastReceived || "").localeCompare(a.lastReceived || ""));
+    return { list };
+}
+
+async function namailMails(request: any) {
+    const account = String(request?.account || "").trim();
+    if (!account) throw "account is required";
+    const { namailClient } = await import("../../lib/namail-client");
+    const list = await namailClient.listMails(account, Math.min(100, Number(request?.limit || 50)));
+    return { list };
+}
+
+async function namailDetail(request: any) {
+    const account = String(request?.account || "").trim();
+    const id = request?.id;
+    if (!account || id == null) throw "account and id are required";
+    const { namailClient } = await import("../../lib/namail-client");
+    const mail = await namailClient.getMailDetail(account, id);
+    return { mail };
+}
+
 export const emailMount = {
     routes: emailRoutes,
     handlers: {
@@ -197,5 +221,8 @@ export const emailMount = {
         draftReply,
         customerLinks,
         scanLinks,
+        namailAccounts,
+        namailMails,
+        namailDetail,
     },
 };

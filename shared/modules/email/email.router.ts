@@ -158,4 +158,19 @@ export const emailRoutes = {
         request: {} as { limit?: number; auth?: string },
         response: {} as { success: boolean; data?: { matched: number }; message?: string },
     },
+    namailAccounts: {
+        path: "/namail-accounts",
+        request: {} as { auth?: string },
+        response: {} as { success: boolean; data?: { list: any[] }; message?: string },
+    },
+    namailMails: {
+        path: "/namail-mails",
+        request: {} as { account: string; limit?: number; auth?: string },
+        response: {} as { success: boolean; data?: { list: any[] }; message?: string },
+    },
+    namailDetail: {
+        path: "/namail-detail",
+        request: {} as { account: string; id: number | string; auth?: string },
+        response: {} as { success: boolean; data?: { mail: any }; message?: string },
+    },
 } as const;

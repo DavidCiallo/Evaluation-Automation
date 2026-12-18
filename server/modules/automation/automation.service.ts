@@ -467,53 +467,117 @@ async function runActionStep(
             case "ai_email_order_update": {
                 const toAddr = String(ev.payload?.to || "").toLowerCase();
                 const subject = String(ev.payload?.subject || "");
-                const snippet = String(ev.payload?.text || ev.payload?.snippet || "").slice(0, 1200);
+                let snippet = String(ev.payload?.text || ev.payload?.snippet || "").trim();
                 if (!toAddr) return { ...base, status: "skipped", detail: "邮件无收件人地址" };
 
                 const accounts = await accountPoolRepo.find({}, { limit: 1000 });
-                const matched = accounts.filter((a) => a.email && toAddr.includes(a.email.toLowerCase()));
+                const matched = accounts.filter((a) => !a.archived && a.email && toAddr.includes(a.email.toLowerCase()));
                 if (matched.length === 0) {
                     return { ...base, status: "skipped", detail: `收件箱 ${toAddr} 未匹配到办签账号` };
                 }
 
+                // 列表接口不含正文：命中账号后再按需拉取完整正文（自动剥离 HTML）
+                if (snippet.length < 40) {
+                    const stripHtml = (h: string) =>
+                        String(h || "")
+                            .replace(/<style[\s\S]*?<\/style>/gi, " ")
+                            .replace(/<script[\s\S]*?<\/script>/gi, " ")
+                            .replace(/<[^>]+>/g, " ")
+                            .replace(/&nbsp;/gi, " ")
+                            .replace(/&amp;/gi, "&")
+                            .replace(/\s+/g, " ")
+                            .trim();
+                    try {
+                        if (ev.source === "namail" && ev.payload?.namail_account && ev.payload?.namail_mail_id) {
+                            const { namailClient } = await import("../../lib/namail-client");
+                            const det = await namailClient.getMailDetail(
+                                String(ev.payload.namail_account),
+                                ev.payload.namail_mail_id,
+                            );
+                            const rawBody = det?.text?.trim() || stripHtml(det?.html || "") || det?.summary || "";
+                            if (rawBody) snippet = rawBody;
+                        } else if (ev.payload?.email_id) {
+                            const det = await emailClient.getEmailDetail(String(ev.payload.email_id));
+                            const rawBody = det?.text?.trim() || stripHtml(det?.html || "");
+                            if (rawBody) snippet = rawBody;
+                        }
+                    } catch {
+                        // ignore body fetch error, proceed with subject
+                    }
+                }
+                snippet = snippet.slice(0, 2500);
+
+                const VISA_STATUS_MAP: Record<string, string> = {
+                    to_embassy: "transferred_to_embassy",
+                    transferred_to_embassy: "transferred_to_embassy",
+                    returning: "returned_to_center",
+                    returned_to_center: "returned_to_center",
+                    ready_pickup: "awaiting_delivery",
+                    awaiting_delivery: "awaiting_delivery",
+                    completed: "completed",
+                };
+
                 let visaStatus: string | null = null;
+                let actualPlace: string | null = null;
                 let note = "";
                 if (isLlmConfigured()) {
-                    const prompt = `${pl.ai_prompt || "分析这封签证邮件"}\n\n邮件标题：${subject}\n邮件正文：${snippet}\n\n请只返回 JSON：{"visa_status": "submitted|to_embassy|returning|ready_pickup|completed|null", "alert": "若有补件/异常/预约确认则简短总结，否则空字符串"}`;
-                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 200 }).catch(() => "");
+                    const prompt = `${pl.ai_prompt || "分析这封签证邮件"}\n\n邮件标题：${subject}\n邮件正文：${snippet || "（无正文）"}\n\n请只返回 JSON：\n{"actual_place": "若邮件确认已约到具体递签时间地点（如 TLScontact Your appointment has been confirmed），提取为 YYYY-MM-DD HH:MM 城市（例 2026-12-28 10:00 爱丁堡），否则 null", "visa_status": "transferred_to_embassy|returned_to_center|awaiting_delivery|completed|null", "alert": "若有预约确认/补件/改期/拒签或重要进展则简短中文总结，否则空字符串"}`;
+                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 300 }).catch(() => "");
                     const m = raw.match(/\{[\s\S]*\}/);
                     if (m) {
                         try {
                             const parsed = JSON.parse(m[0]);
-                            if (parsed.visa_status && parsed.visa_status !== "null") visaStatus = String(parsed.visa_status);
-                            if (parsed.alert) note = String(parsed.alert);
+                            const mapped = parsed.visa_status ? VISA_STATUS_MAP[String(parsed.visa_status)] : null;
+                            if (mapped) visaStatus = mapped;
+                            if (parsed.actual_place && parsed.actual_place !== "null") {
+                                actualPlace = String(parsed.actual_place).trim();
+                            }
+                            if (parsed.alert) note = String(parsed.alert).trim();
                         } catch {}
                     }
                 } else {
                     const hay = `${subject} ${snippet}`.toLowerCase();
-                    if (/ready for collection|ready to collect|passport.*ready/.test(hay)) visaStatus = "ready_pickup";
-                    else if (/returned to.*tls|returned to.*vfs|on its way back/.test(hay)) visaStatus = "returning";
-                    else if (/transferred to.*embassy|transferred to.*consulate/.test(hay)) visaStatus = "to_embassy";
-                    else if (/appointment confirmation|payment required/.test(hay)) note = `收到预约确认邮件：${subject}`;
+                    if (/ready for collection|ready to collect|passport.*ready/.test(hay)) visaStatus = "awaiting_delivery";
+                    else if (/returned to.*tls|returned to.*vfs|on its way back/.test(hay)) visaStatus = "returned_to_center";
+                    else if (/transferred to.*embassy|transferred to.*consulate/.test(hay)) visaStatus = "transferred_to_embassy";
+                    else if (/appointment has been confirmed|appointment confirmation/.test(hay)) note = `收到预约确认邮件：${subject}`;
                 }
 
-                if (!visaStatus && !note) {
+                if (!visaStatus && !actualPlace && !note) {
                     return { ...base, status: "skipped", detail: `邮件「${subject.slice(0, 40)}」无需更新订单状态` };
                 }
 
-                const { appendRemark } = await import("../order/order.service");
+                const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
                 for (const acc of matched) {
+                    const patch: Record<string, any> = {};
                     if (visaStatus) {
-                        await accountPoolRepo.update({ id: acc.id }, { visa_status: visaStatus as any, visa_status_time: now });
+                        patch.visa_status = visaStatus;
+                        patch.visa_status_time = now;
                     }
-                    if (note && acc.order_id) {
-                        await appendRemark(acc.order_id, `[AI 邮件识别] ${note}`, "auto").catch(() => {});
+                    if (actualPlace && !String(acc.actual_place || "").trim()) {
+                        patch.actual_place = actualPlace;
+                    }
+                    if (Object.keys(patch).length > 0) {
+                        await accountPoolRepo.update({ id: acc.id }, patch);
+                    }
+                    if (actualPlace && acc.order_id) {
+                        await ensureFormOrWaiveOnAppointment(acc.order_id).catch(() => {});
+                    }
+                    if ((note || actualPlace) && acc.order_id) {
+                        const msg = actualPlace
+                            ? `[AI 邮件识别] 已自动填入预约位置「${actualPlace}」${note ? `；${note}` : ""}`
+                            : `[AI 邮件识别] ${note}`;
+                        await appendRemark(acc.order_id, msg, "auto").catch(() => {});
                     }
                 }
                 return {
                     ...base,
                     status: "ok",
-                    detail: `匹配 ${matched.length} 个账号` + (visaStatus ? `，状态→${visaStatus}` : "") + (note ? `，备注：${note}` : ""),
+                    detail:
+                        `匹配 ${matched.length} 个账号` +
+                        (actualPlace ? `，预约→${actualPlace}` : "") +
+                        (visaStatus ? `，状态→${visaStatus}` : "") +
+                        (note ? `，备注：${note}` : ""),
                 };
             }
 
@@ -616,6 +680,48 @@ export async function processNextPendingEvents(): Promise<number> {
     return processed;
 }
 
+const namailLastSeen = new Map<string, string>();
+let namailSeeded = false;
+
+async function pollNamailToEvents(): Promise<void> {
+    try {
+        const { namailClient } = await import("../../lib/namail-client");
+        if (!namailClient.isConfigured()) return;
+        const statuses = await namailClient.getStatus();
+        if (!namailSeeded) {
+            for (const s of statuses) {
+                namailLastSeen.set(s.account, s.lastReceived);
+            }
+            namailSeeded = true;
+            return;
+        }
+        for (const s of statuses) {
+            const prev = namailLastSeen.get(s.account) || "";
+            if (!s.lastReceived || s.lastReceived === prev) continue;
+            namailLastSeen.set(s.account, s.lastReceived);
+            const mails = await namailClient.listMails(s.account, 5).catch(() => []);
+            for (const m of mails) {
+                if (prev && m.date && m.date <= prev) continue;
+                await emitEvent({
+                    type: "email.received",
+                    source: "namail",
+                    dedupe_key: `namail:${s.account}:${m.id}`,
+                    payload: {
+                        namail_account: s.account,
+                        namail_mail_id: m.id,
+                        from: m.from,
+                        to: s.address,
+                        subject: m.subject,
+                        snippet: m.summary,
+                    },
+                });
+            }
+        }
+    } catch {
+        // namail 不可达时静默跳过
+    }
+}
+
 async function pollRecentEmailsToEvents(): Promise<void> {
     try {
         const res: any = await emailClient.listEmails({ limit: 10 });
@@ -638,6 +744,7 @@ async function pollRecentEmailsToEvents(): Promise<void> {
     } catch {
         // 静默忽略邮箱轮询瞬时失败
     }
+    await pollNamailToEvents();
 }
 
 let started = false;

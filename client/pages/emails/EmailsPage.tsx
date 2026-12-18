@@ -23,10 +23,12 @@ import { GrantsTab } from "./GrantsTab"
 import { StrategiesTab } from "./StrategiesTab"
 import { SafetyTab } from "./SafetyTab"
 
+import { NamailTab } from "./NamailTab"
+
 const SENDER_DOMAINS = ["ehex.cc", "noworrytourism.cn", "163.com"]
 const PAGE_SIZE = 15
 
-type TabKey = "inbox" | "mailboxes" | "grants" | "strategies" | "safety"
+type TabKey = "inbox" | "namail" | "mailboxes" | "grants" | "strategies" | "safety"
 
 type EmailDetailData = {
     id: string
@@ -90,6 +92,7 @@ export function EmailsPage() {
 
     const tabs: Array<{ key: TabKey; label: string; icon: any }> = [
         { key: "inbox", label: "收件箱", icon: Inbox },
+        { key: "namail", label: "Namail (163/yeah)", icon: Mail },
         { key: "mailboxes", label: "邮箱池", icon: Server },
         { key: "grants", label: "临时授权", icon: KeyRound },
         { key: "strategies", label: "转发策略", icon: Route },
@@ -130,6 +133,7 @@ export function EmailsPage() {
             </div>
 
             {activeTab === "inbox" && <InboxTab auth={auth} mailboxes={mailboxes} />}
+            {activeTab === "namail" && <NamailTab auth={auth} />}
             {activeTab === "mailboxes" && (
                 <MailboxPoolTab
                     auth={auth}

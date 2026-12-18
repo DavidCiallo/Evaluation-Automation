@@ -1,0 +1,247 @@
+import { useEffect, useMemo, useState } from "react"
+import { Mail, Paperclip, RefreshCw, Search } from "lucide-react"
+import { toast } from "@/client/components/ui/sonner"
+import { Button } from "@/client/components/ui/button"
+import { Input } from "@/client/components/ui/input"
+import { Badge } from "@/client/components/ui/badge"
+import { emailApi } from "@/client/api/instance"
+
+interface NamailAccount {
+    account: string
+    address: string
+    mails: number
+    lastReceived: string
+}
+
+interface NamailMail {
+    id: number
+    account: string
+    address: string
+    subject: string
+    summary: string
+    from: string
+    to: string
+    date: string
+    has_attachments: boolean
+    unread: boolean
+    text?: string
+    html?: string
+}
+
+export function NamailTab({ auth }: { auth: string }) {
+    const [accounts, setAccounts] = useState<NamailAccount[]>([])
+    const [accQuery, setAccQuery] = useState("")
+    const [selectedAcc, setSelectedAcc] = useState("")
+    const [mails, setMails] = useState<NamailMail[]>([])
+    const [mailQuery, setMailQuery] = useState("")
+    const [selectedMail, setSelectedMail] = useState<NamailMail | null>(null)
+    const [loadingAccs, setLoadingAccs] = useState(false)
+    const [loadingMails, setLoadingMails] = useState(false)
+    const [loadingDetail, setLoadingDetail] = useState(false)
+
+    const loadAccounts = async () => {
+        setLoadingAccs(true)
+        try {
+            const res: any = await emailApi.namailAccounts({ auth })
+            const list: NamailAccount[] = res?.data?.list || []
+            setAccounts(list)
+            if (!selectedAcc && list.length > 0) {
+                setSelectedAcc(list[0].account)
+            }
+        } catch (e: any) {
+            toast.error(`加载 Namail 账号失败：${e?.message || ""}`)
+        } finally {
+            setLoadingAccs(false)
+        }
+    }
+
+    const loadMails = async (acc: string) => {
+        if (!acc) return
+        setLoadingMails(true)
+        setSelectedMail(null)
+        try {
+            const res: any = await emailApi.namailMails({ account: acc, limit: 50, auth })
+            setMails(res?.data?.list || [])
+        } catch (e: any) {
+            toast.error(`加载邮件失败：${e?.message || ""}`)
+        } finally {
+            setLoadingMails(false)
+        }
+    }
+
+    const openMail = async (m: NamailMail) => {
+        setSelectedMail(m)
+        setLoadingDetail(true)
+        try {
+            const res: any = await emailApi.namailDetail({ account: m.account, id: m.id, auth })
+            if (res?.data?.mail) setSelectedMail(res.data.mail)
+        } catch {
+            // keep summary
+        } finally {
+            setLoadingDetail(false)
+        }
+    }
+
+    useEffect(() => {
+        loadAccounts()
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [])
+
+    useEffect(() => {
+        if (selectedAcc) loadMails(selectedAcc)
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [selectedAcc])
+
+    const filteredAccs = useMemo(() => {
+        const q = accQuery.trim().toLowerCase()
+        if (!q) return accounts
+        return accounts.filter((a) => a.address.toLowerCase().includes(q) || a.account.toLowerCase().includes(q))
+    }, [accounts, accQuery])
+
+    const filteredMails = useMemo(() => {
+        const q = mailQuery.trim().toLowerCase()
+        if (!q) return mails
+        return mails.filter(
+            (m) =>
+                m.subject.toLowerCase().includes(q) ||
+                m.from.toLowerCase().includes(q) ||
+                m.summary.toLowerCase().includes(q),
+        )
+    }, [mails, mailQuery])
+
+    return (
+        <div className="grid min-h-[calc(100vh-13rem)] grid-cols-1 gap-3 lg:grid-cols-12">
+            {/* 左：42 个 Namail 邮箱 */}
+            <div className="flex flex-col rounded-lg border bg-card lg:col-span-3">
+                <div className="flex items-center gap-1.5 border-b p-2">
+                    <div className="relative flex-1">
+                        <Search className="text-muted-foreground absolute top-2 left-2 size-3.5" />
+                        <Input
+                            value={accQuery}
+                            onChange={(e) => setAccQuery(e.target.value)}
+                            placeholder={`筛选邮箱 (${accounts.length})`}
+                            className="h-7 pl-7 text-xs"
+                        />
+                    </div>
+                    <Button variant="ghost" size="icon" className="size-7" onClick={loadAccounts} disabled={loadingAccs}>
+                        <RefreshCw className={`size-3.5 ${loadingAccs ? "animate-spin" : ""}`} />
+                    </Button>
+                </div>
+                <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
+                    {filteredAccs.map((a) => {
+                        const active = selectedAcc === a.account
+                        return (
+                            <button
+                                key={a.account}
+                                type="button"
+                                onClick={() => setSelectedAcc(a.account)}
+                                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
+                                    active ? "bg-primary/10 font-medium text-primary" : "hover:bg-muted/50"
+                                }`}
+                            >
+                                <div className="min-w-0">
+                                    <div className="truncate font-mono">{a.address}</div>
+                                    <div className="text-muted-foreground text-[10px]">{a.lastReceived || "无邮件"}</div>
+                                </div>
+                                <Badge variant="secondary" className="shrink-0 text-[10px]">
+                                    {a.mails}
+                                </Badge>
+                            </button>
+                        )
+                    })}
+                </div>
+            </div>
+
+            {/* 中：邮件列表 */}
+            <div className="flex flex-col rounded-lg border bg-card lg:col-span-4">
+                <div className="flex items-center gap-1.5 border-b p-2">
+                    <div className="relative flex-1">
+                        <Search className="text-muted-foreground absolute top-2 left-2 size-3.5" />
+                        <Input
+                            value={mailQuery}
+                            onChange={(e) => setMailQuery(e.target.value)}
+                            placeholder="搜索主题 / 发件人"
+                            className="h-7 pl-7 text-xs"
+                        />
+                    </div>
+                    <Button
+                        variant="ghost"
+                        size="icon"
+                        className="size-7"
+                        onClick={() => loadMails(selectedAcc)}
+                        disabled={loadingMails}
+                    >
+                        <RefreshCw className={`size-3.5 ${loadingMails ? "animate-spin" : ""}`} />
+                    </Button>
+                </div>
+                <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
+                    {loadingMails && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}
+                    {!loadingMails && filteredMails.length === 0 && (
+                        <p className="text-muted-foreground p-6 text-center text-xs">暂无邮件</p>
+                    )}
+                    {!loadingMails &&
+                        filteredMails.map((m) => {
+                            const active = selectedMail?.id === m.id
+                            return (
+                                <button
+                                    key={m.id}
+                                    type="button"
+                                    onClick={() => openMail(m)}
+                                    className={`block w-full px-3 py-2.5 text-left transition ${
+                                        active ? "bg-primary/10" : "hover:bg-muted/40"
+                                    }`}
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <span className="truncate text-xs font-medium">{m.from || "未知发件人"}</span>
+                                        <span className="text-muted-foreground shrink-0 text-[10px]">{m.date}</span>
+                                    </div>
+                                    <div className="mt-0.5 flex items-center gap-1">
+                                        <span className="truncate text-xs font-semibold">{m.subject || "（无主题）"}</span>
+                                        {m.has_attachments && <Paperclip className="text-muted-foreground size-3 shrink-0" />}
+                                    </div>
+                                    <p className="text-muted-foreground mt-0.5 line-clamp-2 text-[11px]">{m.summary}</p>
+                                </button>
+                            )
+                        })}
+                </div>
+            </div>
+
+            {/* 右：正文阅读 */}
+            <div className="flex flex-col rounded-lg border bg-card lg:col-span-5">
+                {!selectedMail ? (
+                    <div className="text-muted-foreground flex flex-1 flex-col items-center justify-center gap-2 p-8 text-xs">
+                        <Mail className="size-8 opacity-40" />
+                        <span>选择一封 Namail 邮件查看正文</span>
+                    </div>
+                ) : (
+                    <>
+                        <div className="space-y-1 border-b p-3">
+                            <div className="text-sm font-semibold">{selectedMail.subject || "（无主题）"}</div>
+                            <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
+                                <span>发件人：{selectedMail.from}</span>
+                                <span>收件人：{selectedMail.to}</span>
+                                <span>时间：{selectedMail.date}</span>
+                            </div>
+                        </div>
+                        <div className="max-h-[calc(100vh-19rem)] flex-1 overflow-auto p-3">
+                            {loadingDetail ? (
+                                <p className="text-muted-foreground text-xs">加载正文中…</p>
+                            ) : selectedMail.html ? (
+                                <iframe
+                                    title="namail-preview"
+                                    sandbox=""
+                                    srcDoc={selectedMail.html}
+                                    className="min-h-[420px] w-full rounded border bg-white"
+                                />
+                            ) : (
+                                <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
+                                    {selectedMail.text || selectedMail.summary || "（无正文内容）"}
+                                </pre>
+                            )}
+                        </div>
+                    </>
+                )}
+            </div>
+        </div>
+    )
+}
