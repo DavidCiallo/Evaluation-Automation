@@ -496,11 +496,15 @@ async function runActionStep(
                                 String(ev.payload.namail_account),
                                 ev.payload.namail_mail_id,
                             );
-                            const rawBody = det?.text?.trim() || stripHtml(det?.html || "") || det?.summary || "";
+                            const t = (det?.text || "").trim();
+                            const h = stripHtml(det?.html || "");
+                            const rawBody = h.length > t.length ? h : (t || det?.summary || "");
                             if (rawBody) snippet = rawBody;
                         } else if (ev.payload?.email_id) {
                             const det = await emailClient.getEmailDetail(String(ev.payload.email_id));
-                            const rawBody = det?.text?.trim() || stripHtml(det?.html || "");
+                            const t = (det?.text || "").trim();
+                            const h = stripHtml(det?.html || "");
+                            const rawBody = h.length > t.length ? h : t;
                             if (rawBody) snippet = rawBody;
                         }
                     } catch {
