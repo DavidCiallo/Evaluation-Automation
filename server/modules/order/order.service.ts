@@ -909,7 +909,8 @@ export async function ingestVisagoAppointmentPdf(input: {
             }
         }
 
-        if (!hitOrder || seenOrderIds.has(hitOrder.id)) continue;
+        if (!hitOrder) continue;
+        const alreadyProcessedOrder = seenOrderIds.has(hitOrder.id);
         seenOrderIds.add(hitOrder.id);
 
         const actualPlace = t.appointment_time
@@ -982,20 +983,22 @@ export async function ingestVisagoAppointmentPdf(input: {
             );
         }
 
-        await appendRemark(
-            hitOrder.id,
-            `[VisaGo 预约信同步] 收到上传的预约信 ${filename}（按${matchedBy}匹配），已自动写入预约时间「${actualPlace}」并挂接 PDF`,
-            "auto",
-        ).catch(() => {});
+        if (!alreadyProcessedOrder) {
+            await appendRemark(
+                hitOrder.id,
+                `[VisaGo 预约信同步] 收到上传的预约信 ${filename}（按${matchedBy}匹配），已自动写入预约时间「${actualPlace}」并挂接 PDF`,
+                "auto",
+            ).catch(() => {});
 
-        await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
+            await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
 
-        matchedOrders.push({
-            order_id: hitOrder.id,
-            order_name: hitOrder.order_name || "",
-            actual_place: actualPlace,
-            matched_by: matchedBy,
-        });
+            matchedOrders.push({
+                order_id: hitOrder.id,
+                order_name: hitOrder.order_name || "",
+                actual_place: actualPlace,
+                matched_by: matchedBy,
+            });
+        }
     }
 
     void emitEvent({
