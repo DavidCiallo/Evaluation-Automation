@@ -74,6 +74,10 @@ async function seed() {
     return svc.seedDefaultPipelines();
 }
 
+async function opsDigest() {
+    return svc.getOpsDigest();
+}
+
 export const automationMount = {
     routes: automationRoutes,
     handlers: {
@@ -86,5 +90,6 @@ export const automationMount = {
         pipelineToggle,
         pipelineDelete,
         seed,
+        opsDigest,
     },
 };

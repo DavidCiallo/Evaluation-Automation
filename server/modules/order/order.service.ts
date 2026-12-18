@@ -1327,3 +1327,203 @@ export async function ensureFormOrWaiveOnAppointment(orderId: string): Promise<{
     });
     return { action: "waived" };
 }
+
+export interface OrderNextAction {
+    action_key: string;
+    label: string;
+    urgency: "high" | "medium" | "low";
+    reason: string;
+    stage_id?: string;
+    batch_action?: BatchOrderAction;
+}
+
+export interface OrderNextActionsResult {
+    order_id: string;
+    current_stage: string | null;
+    actions: OrderNextAction[];
+    ai_follow_up: string | null;
+}
+
+export async function computeOrderNextActions(
+    orderId: string,
+    opts?: { withAi?: boolean },
+): Promise<OrderNextActionsResult> {
+    const order = await findOne(orderId);
+    if (!order) throw "order not found";
+
+    const [{ evaluateOrderStages }, rawAccounts] = await Promise.all([
+        import("./stage.service"),
+        Repository.instance<any>("AccountPool").find({ order_id: order.id }, { limit: 100 }),
+    ]);
+
+    const accounts = rawAccounts || [];
+    const stageEval = await evaluateOrderStages(order, { accounts });
+    const activeAccounts = accounts.filter((a: any) => !a.archived && !a.delete_time);
+
+    const actions: OrderNextAction[] = [];
+
+    // 1. 使馆/邮件紧急预警
+    const alertReasons: string[] = [];
+    for (const acc of activeAccounts) {
+        const alert = acc.visa_alert;
+        const msg = typeof alert === "string" ? alert.trim() : String(alert?.message || "").trim();
+        if (msg && !alertReasons.includes(msg)) {
+            alertReasons.push(msg);
+        }
+    }
+    if (alertReasons.length > 0) {
+        actions.push({
+            action_key: "handle_visa_alert",
+            label: "处理使馆紧急预警",
+            urgency: "high",
+            reason: alertReasons.join("；"),
+            stage_id: "visa_status",
+        });
+    }
+
+    const currentStage = stageEval.current;
+
+    if (!stageEval.all_done) {
+        // 2. 表单收集
+        if (currentStage === "form_collection") {
+            actions.push({
+                action_key: "auto_bind_forms",
+                label: "自动检索并绑定客户表单",
+                urgency: "medium",
+                reason: "存在尚未绑定/提交的客户表单",
+                stage_id: "form_collection",
+                batch_action: "auto_bind_forms",
+            });
+        }
+
+        // 3. 信息确认
+        if (currentStage === "info_confirmation") {
+            actions.push({
+                action_key: "follow_confirmation",
+                label: "跟进客户签署确认单",
+                urgency: "medium",
+                reason: "确认单尚未全部回签",
+                stage_id: "info_confirmation",
+            });
+        }
+
+        // 4. 账号分配
+        if (currentStage === "account_allocation") {
+            actions.push({
+                action_key: "auto_allocate_accounts",
+                label: "自动分配办签账号",
+                urgency: "medium",
+                reason: "存在客户尚未分配办签账号",
+                stage_id: "account_allocation",
+                batch_action: "auto_allocate_accounts",
+            });
+        }
+
+        // 5. 材料准备
+        if (currentStage === "materials") {
+            const now = Date.now();
+            const today = new Date(now).toISOString().slice(0, 10);
+            const todayStartMs = Date.parse(`${today}T00:00:00Z`);
+            let minDaysLeft: number | null = null;
+            for (const acc of activeAccounts) {
+                const m = String(acc.actual_place || "").match(/(\d{4}-\d{2}-\d{2})/);
+                if (!m) continue;
+                const apptMs = Date.parse(`${m[1]}T00:00:00Z`);
+                if (!Number.isFinite(apptMs)) continue;
+                const daysLeft = Math.floor((apptMs - todayStartMs) / 86_400_000);
+                if (daysLeft >= 0 && daysLeft <= 5) {
+                    if (minDaysLeft === null || daysLeft < minDaysLeft) {
+                        minDaysLeft = daysLeft;
+                    }
+                }
+            }
+
+            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const customers = effectiveCustomers(order);
+            const matsByCustomer = std.materials_by_customer || {};
+            const allItems = customers.flatMap((c) => matsByCustomer[c.id] || []);
+            const materialsInitialized =
+                customers.length > 0 && customers.every((c) => (matsByCustomer[c.id] || []).length > 0);
+            const materialsAllReady =
+                materialsInitialized && allItems.length > 0 && allItems.every((it) => it.status === "ready");
+
+            if (minDaysLeft !== null) {
+                actions.push({
+                    action_key: "urgent_materials",
+                    label: "临近递签，立即核对并打包材料",
+                    urgency: "high",
+                    reason: `距递签仅剩 ${minDaysLeft} 天且材料未齐备`,
+                    stage_id: "materials",
+                    batch_action: "auto_init_materials",
+                });
+            } else if (!materialsInitialized) {
+                actions.push({
+                    action_key: "auto_init_materials",
+                    label: "初始化默认材料清单",
+                    urgency: "medium",
+                    reason: "尚未初始化材料清单",
+                    stage_id: "materials",
+                    batch_action: "auto_init_materials",
+                });
+            } else if (materialsAllReady && !std.materials_zip_url) {
+                actions.push({
+                    action_key: "pack_materials",
+                    label: "打包材料并推送 VisaGo",
+                    urgency: "medium",
+                    reason: "材料已齐备，可一键打包推送给客户",
+                    stage_id: "materials",
+                    batch_action: "pack_materials",
+                });
+            }
+        }
+
+        // 6. 预约 / 签证状态
+        if (currentStage === "appointment" || currentStage === "visa_status") {
+            actions.push({
+                action_key: "sync_visa_status",
+                label: "同步最新签证/预约邮件",
+                urgency: "low",
+                reason: "主动拉取邮箱检查预约信或签证进度更新",
+                stage_id: currentStage,
+                batch_action: "sync_visa_status",
+            });
+        }
+    }
+
+    let aiFollowUp: string | null = null;
+    if (opts?.withAi) {
+        try {
+            const { isLlmConfigured, llmChat } = await import("../../lib/llm");
+            if (isLlmConfigured()) {
+                const customerNames =
+                    effectiveCustomers(order)
+                        .map((c) => String(c.name || "").trim())
+                        .filter(Boolean)
+                        .join("、") ||
+                    order.customer_name ||
+                    order.order_name ||
+                    "客户";
+                const stageLabel =
+                    stageEval.stages.find((s) => s.id === currentStage)?.label || currentStage || "办理中";
+                const topReason = actions[0]?.reason || "订单正在正常推进中";
+                const prompt = `你是专业、热情且高效的签证客服，请为企业微信群/私聊起草一条简短礼貌的中文跟进消息（80~140字，不要用 Markdown 标题或多余格式，可直接复制发送）。\n客户姓名：${customerNames}\n当前阶段：${stageLabel}\n待办事项/原因：${topReason}`;
+                const draft = await llmChat([{ role: "user", content: prompt }], {
+                    maxTokens: 300,
+                    temperature: 0.4,
+                });
+                if (draft && draft.trim()) {
+                    aiFollowUp = draft.trim();
+                }
+            }
+        } catch {
+            aiFollowUp = null;
+        }
+    }
+
+    return {
+        order_id: orderId,
+        current_stage: currentStage || null,
+        actions,
+        ai_follow_up: aiFollowUp,
+    };
+}

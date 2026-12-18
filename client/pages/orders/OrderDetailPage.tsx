@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
 import { Link, useParams } from "react-router-dom"
-import { AlertTriangle, ArrowLeft, Check, Link2, Merge, MessageSquare, RefreshCw, Users, MessageCircle } from "lucide-react"
+import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, Link2, Merge, MessageSquare, RefreshCw, Sparkles, Users, MessageCircle, Zap } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -128,6 +128,15 @@ type PickOrder = {
     cancelled_at?: number | null
 }
 
+type NextActionItem = {
+    id?: string
+    urgency: "high" | "medium" | "low" | string
+    label: string
+    reason: string
+    batch_action?: string | null
+    stage_id?: string | null
+}
+
 export function OrderDetailPage() {
     const params = useParams()
     const auth = getAuth()
@@ -158,6 +167,11 @@ export function OrderDetailPage() {
     const [merging, setMerging] = useState(false)
     const [poolAccounts, setPoolAccounts] = useState<PoolAccountDTO[]>([])
     const [clearingAlertId, setClearingAlertId] = useState<string | null>(null)
+    const [nextActions, setNextActions] = useState<NextActionItem[]>([])
+    const [aiFollowUp, setAiFollowUp] = useState<string | null>(null)
+    const [generatingAi, setGeneratingAi] = useState(false)
+    const [runningNextActionKey, setRunningNextActionKey] = useState<string | null>(null)
+    const [copiedFollowUp, setCopiedFollowUp] = useState(false)
 
     const openLink = async () => {
         setLinkOpen(true)
@@ -336,6 +350,136 @@ export function OrderDetailPage() {
         loadPoolAccounts(order.id)
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [order?.id, order?.version])
+
+    useEffect(() => {
+        setAiFollowUp(null)
+    }, [order?.id])
+
+    useEffect(() => {
+        if (!order?.id) {
+            setNextActions([])
+            return
+        }
+        let cancelled = false
+        ;(async () => {
+            try {
+                const resp = await fetch("/api/order/next-actions", {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json",
+                        Token: localStorage.getItem("access_token") || "",
+                    },
+                    body: JSON.stringify({ auth, order_id: order.id }),
+                })
+                if (!resp.ok || cancelled) return
+                const res: any = await resp.json()
+                if (cancelled) return
+                const list = Array.isArray(res?.data?.actions)
+                    ? res.data.actions
+                    : Array.isArray(res?.actions)
+                      ? res.actions
+                      : []
+                setNextActions(list as NextActionItem[])
+            } catch {
+                /* 智能下一步建议拉取失败时不阻塞页面 */
+            }
+        })()
+        return () => {
+            cancelled = true
+        }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [order?.id, order?.version])
+
+    const generateAiFollowUp = async () => {
+        if (!order || generatingAi) return
+        setGeneratingAi(true)
+        try {
+            const resp = await fetch("/api/order/next-actions", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Token: localStorage.getItem("access_token") || "",
+                },
+                body: JSON.stringify({ auth, order_id: order.id, withAi: true }),
+            })
+            if (!resp.ok) {
+                toast.error(`生成催办话术失败（HTTP ${resp.status}）`)
+                return
+            }
+            const res: any = await resp.json()
+            if (res?.success === false) {
+                toast.error(res?.message || "生成催办话术失败")
+                return
+            }
+            const list = Array.isArray(res?.data?.actions)
+                ? res.data.actions
+                : Array.isArray(res?.actions)
+                  ? res.actions
+                  : null
+            if (list) setNextActions(list as NextActionItem[])
+            const draft = res?.data?.ai_follow_up ?? res?.ai_follow_up ?? ""
+            if (draft) {
+                setAiFollowUp(String(draft))
+            } else {
+                toast.error("未生成催办话术，请稍后重试")
+            }
+        } catch (e: any) {
+            toast.error(`生成催办话术失败: ${e?.message || ""}`)
+        } finally {
+            setGeneratingAi(false)
+        }
+    }
+
+    const runNextBatchAction = async (actionKey: string, batchAction: string) => {
+        if (!order || runningNextActionKey) return
+        setRunningNextActionKey(actionKey)
+        try {
+            const resp = await fetch("/api/order/batch-action", {
+                method: "POST",
+                headers: {
+                    "Content-Type": "application/json",
+                    Token: localStorage.getItem("access_token") || "",
+                },
+                body: JSON.stringify({
+                    auth,
+                    order_ids: [order.id],
+                    action: batchAction,
+                }),
+            })
+            if (!resp.ok) {
+                toast.error(`执行失败（HTTP ${resp.status}）`)
+                return
+            }
+            const res: any = await resp.json()
+            if (res?.success === false) {
+                toast.error(res?.message || "执行失败")
+                return
+            }
+            const first = res?.data?.results?.[0]
+            if (first && first.ok === false) {
+                toast.error(first.message || "执行失败")
+            } else {
+                toast.success(first?.message || res?.message || "已执行")
+            }
+            await load()
+        } catch (e: any) {
+            toast.error(`执行失败: ${e?.message || ""}`)
+        } finally {
+            setRunningNextActionKey(null)
+        }
+    }
+
+    const copyAiFollowUp = async () => {
+        if (!aiFollowUp) return
+        try {
+            await navigator.clipboard.writeText(aiFollowUp)
+            setCopiedFollowUp(true)
+            toast.success("已复制话术")
+            setTimeout(() => setCopiedFollowUp(false), 1800)
+        } catch {
+            toast.error("复制失败，请手动选中复制")
+        }
+    }
 
     const clearVisaAlert = async (acc: PoolAccountDTO) => {
         if (!order) return
@@ -686,6 +830,124 @@ export function OrderDetailPage() {
                 </Card>
             )}
 
+            {nextActions.length > 0 && (
+                <Card className="border-indigo-500/30 bg-indigo-500/[0.03]">
+                    <CardContent className="space-y-2.5 px-4 py-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">
+                                <Sparkles className="size-3.5 shrink-0" />
+                                <span>智能下一步建议</span>
+                                <span className="text-muted-foreground font-normal">
+                                    （{Math.min(nextActions.length, 3)} 项）
+                                </span>
+                            </div>
+                            <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                className="h-7 gap-1 px-2.5 text-xs"
+                                disabled={generatingAi}
+                                onClick={generateAiFollowUp}
+                            >
+                                <Sparkles className="size-3" />
+                                {generatingAi ? "生成中…" : "AI 生成催办话术"}
+                            </Button>
+                        </div>
+
+                        <div className="space-y-1.5">
+                            {nextActions.slice(0, 3).map((a, idx) => {
+                                const actionKey = a.id || `${a.label}-${idx}`
+                                const urgencyMeta =
+                                    a.urgency === "high"
+                                        ? {
+                                              label: "紧急",
+                                              cls: "border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-400",
+                                          }
+                                        : a.urgency === "medium"
+                                          ? {
+                                                label: "建议",
+                                                cls: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-400",
+                                            }
+                                          : {
+                                                label: "参考",
+                                                cls: "border-slate-500/30 bg-slate-500/10 text-slate-600 dark:text-slate-400",
+                                            }
+                                return (
+                                    <div
+                                        key={actionKey}
+                                        className="border-border/70 bg-background/80 flex flex-wrap items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs"
+                                    >
+                                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                                            <Badge
+                                                variant="outline"
+                                                className={`shrink-0 px-1.5 py-0 text-[10px] font-medium ${urgencyMeta.cls}`}
+                                            >
+                                                {urgencyMeta.label}
+                                            </Badge>
+                                            <span className="font-medium">{a.label}</span>
+                                            {a.reason && (
+                                                <span className="text-muted-foreground truncate text-[11px]">
+                                                    · {a.reason}
+                                                </span>
+                                            )}
+                                        </div>
+                                        <div className="flex shrink-0 items-center gap-1.5">
+                                            {a.batch_action ? (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="default"
+                                                    className="h-7 gap-1 px-2.5 text-xs"
+                                                    disabled={runningNextActionKey !== null}
+                                                    onClick={() => runNextBatchAction(actionKey, a.batch_action!)}
+                                                >
+                                                    <Zap className="size-3" />
+                                                    {runningNextActionKey === actionKey ? "执行中…" : "一键执行"}
+                                                </Button>
+                                            ) : a.stage_id ? (
+                                                <Button
+                                                    type="button"
+                                                    size="sm"
+                                                    variant="outline"
+                                                    className="h-7 gap-1 px-2.5 text-xs"
+                                                    onClick={() => scrollToStage(a.stage_id!)}
+                                                >
+                                                    前往处理
+                                                    <ArrowRight className="size-3" />
+                                                </Button>
+                                            ) : null}
+                                        </div>
+                                    </div>
+                                )
+                            })}
+                        </div>
+
+                        {aiFollowUp && (
+                            <div className="border-border/80 bg-background/90 space-y-1.5 rounded-md border px-3 py-2 text-xs">
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="text-muted-foreground text-[11px] font-medium">
+                                        AI 催办话术草稿
+                                    </span>
+                                    <Button
+                                        type="button"
+                                        size="sm"
+                                        variant="ghost"
+                                        className="h-6 gap-1 px-2 text-[11px]"
+                                        onClick={copyAiFollowUp}
+                                    >
+                                        {copiedFollowUp ? <Check className="size-3" /> : <Copy className="size-3" />}
+                                        {copiedFollowUp ? "已复制" : "复制话术"}
+                                    </Button>
+                                </div>
+                                <div className="text-foreground/90 whitespace-pre-wrap leading-relaxed select-all">
+                                    {aiFollowUp}
+                                </div>
+                            </div>
+                        )}
+                    </CardContent>
+                </Card>
+            )}
+
             <div id="stage-order_info" className="scroll-mt-4">
                 <OrderInfoCard order={order} auth={auth} reload={load} />
                 <StageNote order={order} stage="order_info" auth={auth} reload={load} />
@@ -741,7 +1003,7 @@ export function OrderDetailPage() {
                             id: a.id,
                             name: a.name,
                             departure: a.departure,
-                            destination: a.destination,
+                            destination: a.visa_country ?? null,
                         }))}
                         stages={order.stages}
                         reload={load}
@@ -757,7 +1019,14 @@ export function OrderDetailPage() {
                 <div id="stage-materials" className="scroll-mt-4">
                     <MaterialsCard
                         order={order}
-                        customers={order.applicants_detail || []}
+                        customers={(order.applicants_detail || []).map((a) => ({
+                            id: a.id,
+                            customer_id: a.customer_id,
+                            name: a.name,
+                            visa_type: a.visa_type,
+                            departure: a.departure,
+                            destination: a.visa_country ?? null,
+                        }))}
                         reload={load}
                     />
                     <StageNote order={order} stage="materials" auth={auth} reload={load} />

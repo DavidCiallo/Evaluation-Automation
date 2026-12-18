@@ -154,7 +154,13 @@ async function batchAction(request: any) {
     return svc.batchRunOrderAction(orderIds, action);
 }
 
+async function nextActions(request: any) {
+    const orderId = String(request?.order_id || "").trim();
+    if (!orderId) throw "order_id is required";
+    return svc.computeOrderNextActions(orderId, { withAi: Boolean(request?.with_ai ?? request?.withAi) });
+}
+
 export const orderMount = {
     routes: orderRoutes,
-    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus, visagoAppointmentWebhook, batchAction },
+    handlers: { list, detail, cancel, reopen, pluginAction, updateCustomerRemark, remark, setVisaType, createFromChat, create, relatedChats, linkChat, merge, typeformForms, publicStatus, visagoAppointmentWebhook, batchAction, nextActions },
 };

@@ -280,7 +280,7 @@ async function contentForCustomer(
     for (const a of assignments) {
         if (a.customer_id !== customer.id || a.status !== "completed") continue;
         const hit = submissions.find((s) => s.key === a.item_id) || (await ensureSubmission(a.item_id));
-        let fields = hit?.fields || null;
+        let fields: Array<{ name: string; value: string }> | null = hit?.fields || null;
         if (!fields || fields.length === 0) {
             const { getFormProvider } = await import("../../lib/form-providers");
             const surveyRows = await getFormProvider("survey").fetchData({

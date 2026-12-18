@@ -72,4 +72,44 @@ export const automationRoutes = {
         request: {} as { auth?: string },
         response: {} as { success: boolean; data?: { seeded: number; total: number }; message?: string },
     },
+    opsDigest: {
+        path: "/ops-digest",
+        request: {} as { auth?: string },
+        response: {} as {
+            success: boolean;
+            data?: {
+                active_orders: number;
+                bottleneck_counts: {
+                    form_collection: number;
+                    info_confirmation: number;
+                    appointment: number;
+                    materials: number;
+                };
+                urgent_appointments: Array<{
+                    order_id: string;
+                    order_name: string;
+                    actual_place: string;
+                    days_left: number;
+                }>;
+                visa_alerts: Array<{
+                    order_id: string;
+                    order_name: string;
+                    account_id: string;
+                    email: string;
+                    visa_alert: string;
+                }>;
+                stalled_orders: Array<{
+                    order_id: string;
+                    order_name: string;
+                    stage_id: string;
+                    dwell_hours: number;
+                }>;
+                done_events_24h: number;
+                failed_events_24h: number;
+                active_pipelines: number;
+                generated_at: number;
+            };
+            message?: string;
+        },
+    },
 } as const;

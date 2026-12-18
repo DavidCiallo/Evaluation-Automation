@@ -329,6 +329,203 @@ export async function deletePipeline(id: string): Promise<{ ok: boolean }> {
     return { ok: true };
 }
 
+export interface OpsDigestResult {
+    active_orders: number;
+    bottleneck_counts: {
+        form_collection: number;
+        info_confirmation: number;
+        appointment: number;
+        materials: number;
+    };
+    urgent_appointments: Array<{
+        order_id: string;
+        order_name: string;
+        actual_place: string;
+        days_left: number;
+    }>;
+    visa_alerts: Array<{
+        order_id: string;
+        order_name: string;
+        account_id: string;
+        email: string;
+        visa_alert: string;
+    }>;
+    stalled_orders: Array<{
+        order_id: string;
+        order_name: string;
+        stage_id: string;
+        dwell_hours: number;
+    }>;
+    done_events_24h: number;
+    failed_events_24h: number;
+    active_pipelines: number;
+    generated_at: number;
+}
+
+const OPS_STALL_HOURS: Partial<Record<string, number>> = {
+    form_collection: 72,
+    info_confirmation: 72,
+    account_allocation: 48,
+    registration: 72,
+    materials: 120,
+};
+
+function extractVisaAlertText(alert: PoolAccountEntity["visa_alert"] | string): string {
+    if (!alert) return "";
+    if (typeof alert === "string") return alert.trim();
+    return String(alert.message || "").trim();
+}
+
+export async function getOpsDigest(): Promise<OpsDigestResult> {
+    const now = Date.now();
+    const cutoff24h = now - 86_400_000;
+    const today = new Date(now).toISOString().slice(0, 10);
+    const todayStartMs = Date.parse(`${today}T00:00:00Z`);
+
+    const [{ evaluateOrderStagesBatch }, rawOrders, rawAccounts, doneEvents, failedEvents, enabledPipelines] =
+        await Promise.all([
+            import("../order/stage.service"),
+            orderRepo.find({}, { limit: 1000 }),
+            accountPoolRepo.find({}, { limit: 2000 }),
+            eventRepo.find({ status: "done" }, { limit: 1000 }),
+            eventRepo.find({ status: "failed" }, { limit: 1000 }),
+            pipelineRepo.find({ enabled: true }, { limit: 200 }),
+        ]);
+
+    const activeOrders = rawOrders.filter((o) => !o.cancelled_at && !o.delete_time);
+    const stageMap = await evaluateOrderStagesBatch(activeOrders);
+
+    const activeOrderMap = new Map<string, OrderEntity>();
+    for (const o of activeOrders) activeOrderMap.set(o.id, o);
+
+    const accountsByOrder = new Map<string, PoolAccountEntity[]>();
+    const rawVisaAlerts: Array<{
+        order_id: string;
+        order_name: string;
+        account_id: string;
+        email: string;
+        visa_alert: string;
+        alert_time: number;
+    }> = [];
+
+    for (const acc of rawAccounts) {
+        if (acc.archived || acc.delete_time) continue;
+        const parentOrder = activeOrderMap.get(acc.order_id);
+        if (!parentOrder) continue;
+
+        const list = accountsByOrder.get(acc.order_id) || [];
+        list.push(acc);
+        accountsByOrder.set(acc.order_id, list);
+
+        const alertText = extractVisaAlertText(acc.visa_alert);
+        if (alertText) {
+            const alertTime =
+                acc.visa_alert && typeof acc.visa_alert === "object" ? Number(acc.visa_alert.time || 0) : 0;
+            rawVisaAlerts.push({
+                order_id: parentOrder.id,
+                order_name: parentOrder.order_name || parentOrder.customer_name || parentOrder.id,
+                account_id: acc.id,
+                email: acc.email || "",
+                visa_alert: alertText,
+                alert_time: alertTime,
+            });
+        }
+    }
+
+    let activeCount = 0;
+    const bottleneck_counts = {
+        form_collection: 0,
+        info_confirmation: 0,
+        appointment: 0,
+        materials: 0,
+    };
+    const urgent_appointments: OpsDigestResult["urgent_appointments"] = [];
+    const stalled_orders: OpsDigestResult["stalled_orders"] = [];
+
+    for (const o of activeOrders) {
+        const evStage = stageMap.get(o.id);
+        if (!evStage || evStage.all_done) continue;
+        activeCount++;
+
+        const orderName = o.order_name || o.customer_name || o.id;
+        if (evStage.current === "form_collection") bottleneck_counts.form_collection++;
+        else if (evStage.current === "info_confirmation") bottleneck_counts.info_confirmation++;
+        else if (evStage.current === "appointment") bottleneck_counts.appointment++;
+        else if (evStage.current === "materials") bottleneck_counts.materials++;
+
+        const matStage = evStage.stages.find((s) => s.id === "materials");
+        const materialsNotReady = Boolean(matStage && matStage.state !== "done" && matStage.state !== "skipped");
+        if (materialsNotReady) {
+            const orderAccounts = accountsByOrder.get(o.id) || [];
+            let minDaysLeft: number | null = null;
+            let soonestActualPlace = "";
+            for (const acc of orderAccounts) {
+                const rawPlace = String(acc.actual_place || "").trim();
+                const m = rawPlace.match(/(\d{4}-\d{2}-\d{2})/);
+                if (!m) continue;
+                const apptMs = Date.parse(`${m[1]}T00:00:00Z`);
+                if (!Number.isFinite(apptMs)) continue;
+                const daysLeft = Math.floor((apptMs - todayStartMs) / 86_400_000);
+                if (daysLeft >= 0 && daysLeft <= 5) {
+                    if (minDaysLeft === null || daysLeft < minDaysLeft) {
+                        minDaysLeft = daysLeft;
+                        soonestActualPlace = rawPlace;
+                    }
+                }
+            }
+            if (minDaysLeft !== null) {
+                urgent_appointments.push({
+                    order_id: o.id,
+                    order_name: orderName,
+                    actual_place: soonestActualPlace,
+                    days_left: minDaysLeft,
+                });
+            }
+        }
+
+        const thresholdHours = OPS_STALL_HOURS[evStage.current];
+        if (thresholdHours) {
+            const curIdx = evStage.stages.findIndex((s) => s.id === evStage.current);
+            let stageEnteredAt = o.create_time || now;
+            for (let i = curIdx - 1; i >= 0; i--) {
+                const ct = evStage.stages[i]?.completed_time;
+                if (typeof ct === "number" && ct > 0) {
+                    stageEnteredAt = ct;
+                    break;
+                }
+            }
+            const dwellHours = Math.floor(Math.max(0, (now - stageEnteredAt) / 3_600_000));
+            if (dwellHours > thresholdHours) {
+                stalled_orders.push({
+                    order_id: o.id,
+                    order_name: orderName,
+                    stage_id: evStage.current,
+                    dwell_hours: dwellHours,
+                });
+            }
+        }
+    }
+
+    urgent_appointments.sort((a, b) => a.days_left - b.days_left);
+    stalled_orders.sort((a, b) => b.dwell_hours - a.dwell_hours);
+    rawVisaAlerts.sort((a, b) => b.alert_time - a.alert_time);
+
+    const done_events_24h = doneEvents.filter((ev) => (ev.create_time || 0) >= cutoff24h).length;
+    const failed_events_24h = failedEvents.filter((ev) => (ev.create_time || 0) >= cutoff24h).length;
+
+    return {
+        active_orders: activeCount,
+        bottleneck_counts,
+        urgent_appointments: urgent_appointments.slice(0, 15),
+        visa_alerts: rawVisaAlerts.slice(0, 15).map(({ alert_time: _t, ...rest }) => rest),
+        stalled_orders: stalled_orders.slice(0, 15),
+        done_events_24h,
+        failed_events_24h,
+        active_pipelines: enabledPipelines.length,
+        generated_at: now,
+    };
+}
+
 function renderTemplate(tpl: string, payload: Record<string, any>): string {
     return String(tpl || "").replace(/\{(\w+)\}/g, (_, k) => String(payload?.[k] ?? ""));
 }

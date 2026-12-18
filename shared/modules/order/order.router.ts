@@ -156,4 +156,34 @@ export const orderRoutes = {
             message?: string;
         },
     },
+    nextActions: {
+        path: "/next-actions",
+        request: {} as {
+            order_id: string;
+            with_ai?: boolean;
+            auth?: string;
+        },
+        response: {} as {
+            success: boolean;
+            data?: {
+                order_id: string;
+                current_stage: string | null;
+                actions: Array<{
+                    action_key: string;
+                    label: string;
+                    urgency: "high" | "medium" | "low";
+                    reason: string;
+                    stage_id?: string;
+                    batch_action?:
+                        | "auto_allocate_accounts"
+                        | "auto_init_materials"
+                        | "auto_bind_forms"
+                        | "sync_visa_status"
+                        | "pack_materials";
+                }>;
+                ai_follow_up: string | null;
+            };
+            message?: string;
+        },
+    },
 } as const;
