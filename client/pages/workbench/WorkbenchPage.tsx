@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { Check, Sparkles, RefreshCw, Send, MoreHorizontal, ChevronUp, ShieldOff, ShieldCheck, ExternalLink, Users, User } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -76,7 +76,6 @@ function timeAgo(ts: number): string {
 }
 
 export function WorkbenchPage() {
-    const navigate = useNavigate()
     const params = useParams()
     const auth = getAuth()
     const [chats, setChats] = useState<Chat[]>(() => {
@@ -102,22 +101,33 @@ export function WorkbenchPage() {
     const [syncing, setSyncing] = useState(false)
     const [expandedMsgIds, setExpandedMsgIds] = useState<Set<string>>(new Set())
     const scrollRef = useRef<HTMLDivElement>(null)
-    const nearBottomRef = useRef(true)
-    const [showJumpBottom, setShowJumpBottom] = useState(false)
+    const scrollPosition = useRef({ top: 0, followLatest: true })
+    const currentChat = useRef(selectedId)
+    const loadedChat = useRef<string | null>(null)
+    const chatRequest = useRef(0)
+
+    const selectChat = useCallback((id: string) => {
+        if (currentChat.current === id) return
+        currentChat.current = id
+        chatRequest.current++
+        scrollPosition.current = { top: 0, followLatest: true }
+        loadedChat.current = null
+        setMembers([])
+        setMessages([])
+        setDrafts([])
+        setSummary("")
+        setExempt(false)
+        setLoadingChat(true)
+        setSelectedId(id)
+    }, [])
 
     const handleScroll = () => {
         const el = scrollRef.current
-        if (!el) return
-        const near = el.scrollHeight - el.scrollTop - el.clientHeight < 80
-        nearBottomRef.current = near
-        setShowJumpBottom(!near)
-    }
-
-    const jumpToBottom = () => {
-        const el = scrollRef.current
-        if (el) el.scrollTop = el.scrollHeight
-        nearBottomRef.current = true
-        setShowJumpBottom(false)
+        if (!el?.clientHeight || loadingChat) return
+        scrollPosition.current = {
+            top: el.scrollTop,
+            followLatest: el.scrollHeight - el.scrollTop - el.clientHeight < 80,
+        }
     }
 
     const loadChats = useCallback(async () => {
@@ -154,68 +164,53 @@ export function WorkbenchPage() {
             const list: Chat[] = res?.data?.chats || []
             setChats(list)
             try { sessionStorage.setItem("workbench_chats", JSON.stringify(list)) } catch {}
-            if (!selectedId && list.length > 0) {
-                setSelectedId(list[0].id)
-                navigate(`/workbench`, { replace: true })
-            }
+            if (!currentChat.current && list.length > 0) selectChat(list[0].id)
         }
-        fetchOnce()
-        const id = setInterval(fetchOnce, 30_000)
+        const refresh = () => { void fetchOnce().catch(() => {}) }
+        refresh()
+        const id = setInterval(refresh, 30_000)
         return () => { alive = false; clearInterval(id) }
-    }, [auth, navigate, selectedId])
+    }, [auth, selectChat])
 
     const loadChat = useCallback(async (chatId: string) => {
-        setLoadingChat(true)
-        const res: any = await workbenchApi.chat({ chat_id: chatId, auth })
-        const d = res?.data
-        if (d) {
+        if (currentChat.current !== chatId) return
+        const request = ++chatRequest.current
+        try {
+            const res: any = await workbenchApi.chat({ chat_id: chatId, auth })
+            if (request !== chatRequest.current) return
+            const d = res?.data
+            if (!d) return
+            const differentChat = loadedChat.current !== chatId
+            loadedChat.current = chatId
             setMembers(d.members || [])
             setMessages(d.messages || [])
             setDrafts(d.drafts || [])
-            setSummary(d.summary || "")
             setExempt(!!d.exempt)
+            if (differentChat) setSummary(d.summary || "")
+        } catch {
+            // Keep the last successful snapshot.
+        } finally {
+            if (request === chatRequest.current) setLoadingChat(false)
         }
-        setLoadingChat(false)
     }, [auth])
-
-    const chatReqId = useRef(0)
 
     useEffect(() => {
         if (!selectedId) return
-        const reqId = ++chatReqId.current
-        setLoadingChat(true)
-
-        let first = true
-        const fetchChat = () => {
-            workbenchApi.chat({ chat_id: selectedId, auth }).then((res: any) => {
-                if (reqId !== chatReqId.current) return
-                const d = res?.data
-                if (d) {
-                    setMembers(d.members || [])
-                    setMessages(d.messages || [])
-                    setExempt(!!d.exempt)
-                    if (first) {
-                        setDrafts(d.drafts || [])
-                        setSummary(d.summary || "")
-                        first = false
-                    }
-                }
-                setLoadingChat(false)
-            }).catch(() => {
-                if (reqId === chatReqId.current) setLoadingChat(false)
-            })
+        const refresh = () => { void loadChat(selectedId) }
+        refresh()
+        const timer = setInterval(refresh, 30_000)
+        return () => {
+            clearInterval(timer)
+            chatRequest.current++
         }
+    }, [loadChat, selectedId])
 
-        fetchChat()
-        const id = setInterval(fetchChat, 30_000)
-        return () => { clearInterval(id) }
-    }, [selectedId, auth])
-
-    useEffect(() => {
-        if (scrollRef.current) {
-            scrollRef.current.scrollTop = scrollRef.current.scrollHeight
-        }
-    }, [messages.length])
+    useLayoutEffect(() => {
+        const el = scrollRef.current
+        if (!el || loadingChat) return
+        const { top, followLatest } = scrollPosition.current
+        el.scrollTop = followLatest ? el.scrollHeight : top
+    }, [loadingChat, messages, selectedId])
 
     const filteredChats = useMemo(() => {
         let list = chats
@@ -240,7 +235,7 @@ export function WorkbenchPage() {
         try {
             const res: any = await intentApi.summary({ chat_id: selectedId, auth })
             const text = res?.data?.summary || ""
-            setSummary(text)
+            if (currentChat.current === selectedId) setSummary(text)
             toast.success("已生成会话小结")
         } catch (e: any) {
             toast.error(`小结失败: ${e?.message || ""}`)
@@ -256,7 +251,7 @@ export function WorkbenchPage() {
         setBusyExempt(true)
         try {
             await exemptionApi.toggleChat({ chat_id: selectedId, exempt: next, auth })
-            setExempt(next)
+            if (currentChat.current === selectedId) setExempt(next)
             toast.success(next ? "已豁免此会话，不再纳入统计" : "已取消豁免")
             loadChats()
         } catch (e: any) {
@@ -340,7 +335,7 @@ export function WorkbenchPage() {
                             {visibleChats.map((c) => (
                                 <button
                                     key={c.id}
-                                    onClick={() => setSelectedId(c.id)}
+                                    onClick={() => selectChat(c.id)}
                                     className={`hover:bg-accent flex w-full flex-col gap-1 border-b px-3 py-2 text-left transition ${
                                         selectedId === c.id ? "bg-accent" : ""
                                     }`}
@@ -394,7 +389,7 @@ export function WorkbenchPage() {
                                 <RefreshCw className="mr-1 size-3" /> 刷新
                             </Button>
                         </div>
-                        <div ref={scrollRef} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
+                        <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
                             {!selectedId && <p className="text-muted-foreground text-sm">请从左侧选择一个会话</p>}
                             {!loadingChat &&
                                 messages.map((m) => {

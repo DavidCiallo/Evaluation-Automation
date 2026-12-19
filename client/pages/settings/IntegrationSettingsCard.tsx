@@ -80,7 +80,8 @@ export function IntegrationSettingsCard() {
     }
 
     useEffect(() => {
-        load()
+        if (!view) void load()
+        // An open settings tab keeps its local draft until save or close.
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [])
 

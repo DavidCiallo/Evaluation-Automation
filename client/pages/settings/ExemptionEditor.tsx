@@ -135,6 +135,7 @@ export function ExemptionEditor() {
     }
 
     useEffect(() => {
+        if (config) return
         ;(async () => {
             const res: any = await exemptionApi.get({ auth })
             if (res?.success && res.data) applyResult(res.data)

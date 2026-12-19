@@ -40,6 +40,7 @@ export function NamailTab({ auth }: { auth: string }) {
     const [loadingMails, setLoadingMails] = useState(false)
     const [loadingDetail, setLoadingDetail] = useState(false)
     const [retriggering, setRetriggering] = useState(false)
+    const loadedAccount = useRef("")
     const listRequest = useRef(0)
     const detailRequest = useRef(0)
 
@@ -91,9 +92,7 @@ export function NamailTab({ auth }: { auth: string }) {
             const res: any = await emailApi.namailAccounts({ auth })
             const list: NamailAccount[] = res?.data?.list || []
             setAccounts(list)
-            if (!selectedAcc && list.length > 0) {
-                setSelectedAcc(list[0].account)
-            }
+            setSelectedAcc((account) => account || list[0]?.account || "")
         } catch (e: any) {
             toast.error(`加载 Namail 账号失败：${e?.message || ""}`)
         } finally {
@@ -104,11 +103,14 @@ export function NamailTab({ auth }: { auth: string }) {
     const loadMails = async (acc: string) => {
         if (!acc) return
         const request = ++listRequest.current
-        detailRequest.current++
         setLoadingMails(true)
-        setLoadingDetail(false)
-        setMails([])
-        setSelectedMail(null)
+        if (loadedAccount.current !== acc) {
+            loadedAccount.current = acc
+            detailRequest.current++
+            setLoadingDetail(false)
+            setMails([])
+            setSelectedMail(null)
+        }
         try {
             const res: any = await emailApi.namailMails({ account: acc, limit: 50, auth })
             if (request !== listRequest.current) return
@@ -143,7 +145,7 @@ export function NamailTab({ auth }: { auth: string }) {
 
     useEffect(() => {
         if (selectedAcc) loadMails(selectedAcc)
-        return () => { listRequest.current++; detailRequest.current++ }
+        return () => { listRequest.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedAcc])
 
@@ -249,34 +251,33 @@ export function NamailTab({ auth }: { auth: string }) {
                     })}
                 </div>
                 <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
-                    {loadingMails && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}
+                    {loadingMails && mails.length === 0 && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}
                     {!loadingMails && filteredMails.length === 0 && (
                         <p className="text-muted-foreground p-6 text-center text-xs">{mailQuery ? "最近 50 封邮件中没有匹配结果" : "当前邮箱暂无邮件"}</p>
                     )}
-                    {!loadingMails &&
-                        filteredMails.map((m) => {
-                            const active = selectedMail?.id === m.id
-                            return (
-                                <button
-                                    key={m.id}
-                                    type="button"
-                                    onClick={() => openMail(m)}
-                                    className={`block w-full px-3 py-2.5 text-left transition ${
-                                        active ? "bg-primary/10" : "hover:bg-muted/40"
-                                    }`}
-                                >
-                                    <div className="flex items-center justify-between gap-2">
-                                        <span className="truncate text-xs font-medium">{m.from || "未知发件人"}</span>
-                                        <span className="text-muted-foreground shrink-0 text-[10px]">{m.date}</span>
-                                    </div>
-                                    <div className="mt-0.5 flex items-center gap-1">
-                                        <span className="truncate text-xs font-semibold">{m.subject || "（无主题）"}</span>
-                                        {m.has_attachments && <Paperclip className="text-muted-foreground size-3 shrink-0" />}
-                                    </div>
-                                    <p className="text-muted-foreground mt-0.5 line-clamp-2 text-[11px]">{m.summary}</p>
-                                </button>
-                            )
-                        })}
+                    {filteredMails.map((m) => {
+                        const active = selectedMail?.id === m.id
+                        return (
+                            <button
+                                key={m.id}
+                                type="button"
+                                onClick={() => openMail(m)}
+                                className={`block w-full px-3 py-2.5 text-left transition ${
+                                    active ? "bg-primary/10" : "hover:bg-muted/40"
+                                }`}
+                            >
+                                <div className="flex items-center justify-between gap-2">
+                                    <span className="truncate text-xs font-medium">{m.from || "未知发件人"}</span>
+                                    <span className="text-muted-foreground shrink-0 text-[10px]">{m.date}</span>
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1">
+                                    <span className="truncate text-xs font-semibold">{m.subject || "（无主题）"}</span>
+                                    {m.has_attachments && <Paperclip className="text-muted-foreground size-3 shrink-0" />}
+                                </div>
+                                <p className="text-muted-foreground mt-0.5 line-clamp-2 text-[11px]">{m.summary}</p>
+                            </button>
+                        )
+                    })}
                 </div>
             </div>
 
