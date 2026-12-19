@@ -141,6 +141,7 @@ export function OrderDetailPage() {
     const params = useParams()
     const auth = getAuth()
     const [order, setOrder] = useState<OrderDTO | null>(null)
+    const [accountRefreshKey, setAccountRefreshKey] = useState(0)
     const [relatedChats, setRelatedChats] = useState<RelatedChat[]>([])
     const [activeChatId, setActiveChatId] = useState<string | null>(null)
     const [messages, setMessages] = useState<ConversationDTO[]>([])
@@ -988,13 +989,13 @@ export function OrderDetailPage() {
                     <StageNote order={order} stage="info_confirmation" auth={auth} reload={load} />
                 </div>
 
-                <CountryTracksCard order={order} auth={auth} reload={load} />
+                <CountryTracksCard order={order} auth={auth} reload={load} refreshKey={accountRefreshKey} />
 
                 <div id="stage-account_allocation" className="scroll-mt-4">
                     <span id="stage-registration" className="scroll-mt-4" />
                     <AccountPoolCard
                         orderId={order.id}
-                        orderVersion={order.version}
+                        orderVersion={order.update_time ?? undefined}
                         order={order}
                         customers={(order.applicants_detail || []).map((a) => ({
                             id: a.id,
@@ -1003,13 +1004,13 @@ export function OrderDetailPage() {
                             destination: a.visa_country ?? null,
                         }))}
                         stages={order.stages}
-                        reload={load}
+                        reload={() => { setAccountRefreshKey((key) => key + 1); void load() }}
                     />
                     <StageNote order={order} stage="account_allocation" auth={auth} reload={load} />
                 </div>
 
                 <div id="stage-appointment" className="scroll-mt-4">
-                    <AppointmentCard orderId={order.id} reload={load} />
+                    <AppointmentCard orderId={order.id} orderVersion={order.update_time ?? undefined} refreshKey={accountRefreshKey} reload={load} />
                     <StageNote order={order} stage="appointment" auth={auth} reload={load} />
                 </div>
 

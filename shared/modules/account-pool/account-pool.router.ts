@@ -18,7 +18,7 @@ export const accountPoolRoutes = {
     },
     plan: {
         path: "/plan",
-        request: {} as { order_id: string; auth?: string },
+        request: {} as { order_id: string; platform?: PoolPlatform; add_another?: boolean; auth?: string },
         response: {} as AccountPoolPlanResponse,
     },
     upsert: {

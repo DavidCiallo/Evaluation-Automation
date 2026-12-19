@@ -155,6 +155,7 @@ export function AccountPoolCard({
         setBusy(true)
         try {
             const res: any = await fn()
+            if (res?.success === false) throw new Error(res.message)
             if (okMsg) toast.success(okMsg)
             if (res?.data?.list) setAccounts(res.data.list)
             else await load(true)
@@ -199,6 +200,7 @@ export function AccountPoolCard({
     }
 
     const activeAccounts = accounts.filter((a) => !a.archived)
+    const hasPlatformAccount = activeAccounts.some((a) => a.platforms.includes(platformTab))
     const archivedAccounts = accounts.filter((a) => a.archived)
     const assigned = new Set(activeAccounts.flatMap((a) => a.customer_ids))
     const unassigned = customers.filter((c) => !assigned.has(c.id))
@@ -228,12 +230,15 @@ export function AccountPoolCard({
                         <Button
                             size="sm"
                             variant="outline"
-                            disabled={busy || !!poolBlocked}
+                            disabled={loading || busy || !!poolBlocked}
                             title={poolBlocked || `在当前 ${platformTab.toUpperCase()} 平台下新建一个账号`}
-                            onClick={() => run(() => accountPoolApi.plan({ order_id: orderId, platform: platformTab, auth } as any), `已加一个 ${platformTab.toUpperCase()} 账号`)}
+                            onClick={() => {
+                                if (hasPlatformAccount && !window.confirm("当前平台已有账号。确定还需要新增一个账号？")) return
+                                void run(() => accountPoolApi.plan({ order_id: orderId, platform: platformTab, add_another: hasPlatformAccount, auth }), "办签账号已更新")
+                            }}
                         >
                             <Plus className="size-4" />
-                            拟定 {platformTab.toUpperCase()} 账号
+                            {hasPlatformAccount ? "再加一个" : "拟定"} {platformTab.toUpperCase()} 账号
                         </Button>
                     </div>
                 </div>
@@ -345,7 +350,7 @@ export function AccountPoolCard({
                                 variant="ghost"
                                 size="sm"
                                 className="text-muted-foreground ml-auto h-8 px-2"
-                                disabled={busy || !!poolBlocked}
+                                disabled={loading || busy || !!poolBlocked}
                                 title={poolBlocked || "删除这个账号"}
                                 onClick={() => run(() => accountPoolApi.remove({ id: a.id, auth }), "已删除账号")}
                             >
@@ -405,7 +410,7 @@ export function AccountPoolCard({
                                         return (
                                             <button
                                                 key={p.value}
-                                                disabled={busy || !!poolBlocked}
+                                                disabled={loading || busy || !!poolBlocked}
                                                 title={poolBlocked || (on ? `取消注册 ${p.label}` : `这个邮箱也去注册 ${p.label}`)}
                                                 className={`h-8 rounded-md border px-2.5 text-xs disabled:opacity-50 ${
                                                     on ? "border-primary text-primary" : "text-muted-foreground"
@@ -496,7 +501,7 @@ export function AccountPoolCard({
                                         .map((x) => (
                                             <button
                                                 key={x.id}
-                                                disabled={busy || !!poolBlocked}
+                                                disabled={loading || busy || !!poolBlocked}
                                                 title={poolBlocked || "点击移出，回到未分配"}
                                                 className="hover:border-destructive h-8 rounded-md border px-2.5 text-xs disabled:opacity-50"
                                                 onClick={() =>
@@ -509,7 +514,7 @@ export function AccountPoolCard({
                                     {unassigned.length > 0 && (
                                         <select
                                             className="bg-background h-8 rounded-md border px-1 text-xs"
-                                            disabled={busy || !!poolBlocked}
+                                            disabled={loading || busy || !!poolBlocked}
                                             title={poolBlocked || undefined}
                                             value=""
                                             onChange={(e) => {
@@ -545,7 +550,7 @@ export function AccountPoolCard({
                                                 <Input
                                                     defaultValue={value}
                                                     placeholder={a.customer_ids.length > 1 ? "FV 号" : `${customerName(cid)} 的 FV 号`}
-                                                    disabled={busy || !!poolBlocked}
+                                                    disabled={loading || busy || !!poolBlocked}
                                                     className={`h-8 w-full max-w-[36rem] ${value.trim() ? "" : "border-destructive/60"}`}
                                                     onBlur={(e) => {
                                                         const v = e.target.value.trim()
@@ -582,7 +587,7 @@ export function AccountPoolCard({
                                                 <Input
                                                     defaultValue={l}
                                                     placeholder="签署链接"
-                                                    disabled={busy || !!poolBlocked}
+                                                    disabled={loading || busy || !!poolBlocked}
                                                     className="h-8 w-full max-w-[36rem]"
                                                     onBlur={(e) => {
                                                         const v = e.target.value.trim()
@@ -592,7 +597,7 @@ export function AccountPoolCard({
                                                     }}
                                                 />
                                                 <button
-                                                    disabled={busy || !!poolBlocked}
+                                                    disabled={loading || busy || !!poolBlocked}
                                                     title={poolBlocked || "删除这条链接"}
                                                     className="text-muted-foreground hover:text-destructive disabled:opacity-50"
                                                     onMouseDown={(e) => {
@@ -620,7 +625,7 @@ export function AccountPoolCard({
                                             value={newLink[a.id] ?? ""}
                                             placeholder="+ 加入链接，回车或点别处确认"
                                             className="h-8 w-full max-w-[36rem]"
-                                            disabled={busy || !!poolBlocked}
+                                            disabled={loading || busy || !!poolBlocked}
                                             onChange={(e) => setNewLink((s) => ({ ...s, [a.id]: e.target.value }))}
                                             onBlur={(e) => commitLink(a, e.target.value)}
                                             onKeyDown={(e) => {
@@ -661,7 +666,7 @@ export function AccountPoolCard({
                             }
                             uploadedBy="pool-voucher"
                             label="办签凭证"
-                            disabled={busy || !!poolBlocked}
+                            disabled={loading || busy || !!poolBlocked}
                             emptyHint={poolBlocked || undefined}
                         />
                     </div>

@@ -107,7 +107,23 @@ export async function findByEmail(email: string, excludeId?: string): Promise<Po
     );
 }
 
-export async function planAccounts(orderId: string, platform?: PoolPlatform): Promise<PoolAccountEntity[]> {
+const accountPlansInFlight = new Map<string, Promise<PoolAccountEntity[]>>();
+
+export async function planAccounts(orderId: string, platform?: PoolPlatform, addAnother = false): Promise<PoolAccountEntity[]> {
+    const key = JSON.stringify([orderId, platform]);
+    const pending = accountPlansInFlight.get(key);
+    if (pending) return pending;
+
+    const plan = createPlannedAccount(orderId, platform, addAnother);
+    accountPlansInFlight.set(key, plan);
+    try {
+        return await plan;
+    } finally {
+        accountPlansInFlight.delete(key);
+    }
+}
+
+async function createPlannedAccount(orderId: string, platform: PoolPlatform | undefined, addAnother: boolean): Promise<PoolAccountEntity[]> {
     await assertAllocatable(orderId);
     const existing = await listByOrder(orderId);
     const order = await orderRepo.findOne({ id: orderId });
@@ -116,9 +132,16 @@ export async function planAccounts(orderId: string, platform?: PoolPlatform): Pr
         platform ||
         (order?.visa_type === "fr" ? "fv" : order?.visa_type === "es" ? "bls" : "vfs");
 
+    const destination = defaultPlatform === "bls" || defaultPlatform === "es" ? "西班牙"
+        : defaultPlatform === "fv" ? "法国" : customers[0]?.destination || "";
+    const matching = existing.filter((a) => !a.archived && (a.platforms || []).includes(defaultPlatform)
+        && (!a.destination || a.destination === destination));
+    if (matching.some((account) => !account.customer_ids?.length && !account.email && !account.actual_place)
+        || (matching.length && !addAnother)) return existing;
+
     const spare = existing.find((a) => !a.archived && (a.customer_ids || []).length === 0 && (a.platforms || []).length === 0);
     if (spare) {
-        await repo.update({ id: spare.id }, { platforms: [defaultPlatform], destination: spare.destination || customers[0]?.destination || "" });
+        await repo.update({ id: spare.id }, { platforms: [defaultPlatform], destination: destination || spare.destination || "" });
         return listByOrder(orderId);
     }
 
@@ -149,7 +172,7 @@ export async function planAccounts(orderId: string, platform?: PoolPlatform): Pr
         customer_ids: [],
         platforms: [defaultPlatform],
         departure: customers[0]?.departure || "",
-        destination: customers[0]?.destination || "",
+        destination,
         fv_numbers: {},
         tls_links: [],
         expected_place: "",

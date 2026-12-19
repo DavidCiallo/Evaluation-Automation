@@ -130,6 +130,9 @@ export function CountryTracksCard({
                 detail: `已约：${booked.actual_place}`,
             }
         }
+        if (track.status === "committed") {
+            return { label: "已锁定递签", tone: "green" as const, detail: "预约未录入，可在「预约位置」补录。" }
+        }
         if (list.length === 0) {
             return { label: "待分配账号", tone: "slate" as const, detail: "点击下方账号池分配邮箱" }
         }
@@ -198,7 +201,9 @@ export function CountryTracksCard({
 
     const commitCountry = async (track: CountryTrack) => {
         const { country } = track
-        if (!window.confirm("锁定 " + country + " 后，其余并行路线及账号将归档。确定继续？")) return
+        const booked = accountsForTrack(track).some((account) => account.actual_place?.trim())
+        const confirmText = booked ? "" : "预约尚未录入，锁定后可在「预约位置」补录。"
+        if (!window.confirm(`锁定 ${country} 后，其余并行路线及账号将归档。${confirmText}确定继续？`)) return
         setCommitting(track.id)
         try {
             const res: any = await orderApi.pluginAction({
@@ -307,14 +312,13 @@ export function CountryTracksCard({
                                         <p className="mt-2.5 text-xs text-muted-foreground">{st.detail}</p>
                                         {t.note && <p className="mt-1 text-[11px] text-amber-700/90">备注：{t.note}</p>}
 
-                                        {isParallel && t.status !== "committed" && !order.cancelled_at && (
+                                        {t.status !== "committed" && !order.cancelled_at && (
                                             <div className="mt-3 flex justify-end border-t pt-2.5">
                                                 <Button
                                                     size="sm"
                                                     variant={st.tone === "green" ? "default" : "outline"}
                                                     className="h-7 text-xs"
-                                                    disabled={Boolean(committing) || st.tone !== "green"}
-                                                    title={st.tone !== "green" ? "确认预约后可锁定递签国" : undefined}
+                                                    disabled={Boolean(committing)}
                                                     onClick={() => commitCountry(t)}
                                                 >
                                                     <Lock className="mr-1 size-3" />

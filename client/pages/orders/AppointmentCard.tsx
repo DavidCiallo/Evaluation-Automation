@@ -12,9 +12,13 @@ import type { PoolAccountDTO } from "../../../shared/modules/account-pool/accoun
 
 export function AppointmentCard({
     orderId,
+    orderVersion,
+    refreshKey,
     reload,
 }: {
     orderId: string
+    orderVersion?: number
+    refreshKey?: number
     reload?: () => void
 }) {
     const auth = getAuth()
@@ -27,7 +31,7 @@ export function AppointmentCard({
         if (!silent) setLoading(true)
         try {
             const res: any = await accountPoolApi.list({ order_id: orderId, auth })
-            setAccounts((res?.data?.list as PoolAccountDTO[]) || [])
+            setAccounts(((res?.data?.list as PoolAccountDTO[]) || []).filter((account) => !account.archived))
         } catch (e: any) {
             toast.error(`加载账号失败: ${e?.message || ""}`)
         } finally {
@@ -36,9 +40,9 @@ export function AppointmentCard({
     }
 
     useEffect(() => {
-        if (orderId) load()
+        if (orderId) void load()
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [orderId])
+    }, [orderId, orderVersion, refreshKey])
 
     const save = async (id: string, patch: Record<string, unknown>) => {
         setBusy(true)

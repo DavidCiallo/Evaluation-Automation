@@ -19,8 +19,7 @@ async function list(request: AccountPoolListRequest) {
 
 async function plan(request: AccountPoolPlanRequest) {
     const req = AccountPoolPlanRequest.self(request);
-    const platform = (request as any)?.platform || undefined;
-    const rows = await svc.planAccounts(req.order_id, platform);
+    const rows = await svc.planAccounts(req.order_id, req.platform, req.add_another);
     return { list: await svc.toDTOs(rows, req.order_id) };
 }
 

@@ -1,4 +1,5 @@
 import { nanoid } from "nanoid";
+import type { PoolPlatform } from "../../../../../shared/modules/account-pool/account-pool.entity";
 import Repository from "../../../../lib/repository";
 import type { OrderEntity } from "../../../../../shared/modules/order/order.entity";
 import type { AccountEntity } from "../../../../../shared/modules/account/account.entity";
@@ -1703,13 +1704,23 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const now = Date.now();
             const oldCountry = customers[0]?.destination || (order.visa_type === "fr" ? "法国" : order.visa_type === "es" ? "西班牙" : "");
 
-            const tracks = std.country_tracks || [];
+            if (!country) throw "请选择递签国";
+            const savedTracks = std.country_tracks || [];
+            const tracks = savedTracks.length === 0 && country === oldCountry ? [{
+                id: "virtual-primary",
+                country,
+                visa_type: order.visa_type || (country === "法国" ? "fr" : country === "西班牙" ? "es" : "schengen"),
+                platforms: (country === "法国" ? ["fv", "tls"] : country === "西班牙" ? ["bls"]
+                    : ["德国", "瑞士", "英国"].includes(country) ? ["tls"] : ["vfs"]) as PoolPlatform[],
+                status: "primary" as const,
+                created_time: order.create_time || now,
+            }] : savedTracks;
             const candidates = tracks.filter((t) => t.status !== "archived" && t.country === country && (!trackId || t.id === trackId));
             if (candidates.length !== 1) throw "请选择有效的递签路线";
             const [target] = candidates;
             const nextTracks = tracks.map((t) =>
                 t.id === target.id
-                    ? { ...t, status: "committed" as const, updated_time: now }
+                    ? { ...t, id: t.id === "virtual-primary" ? nanoid(6) : t.id, status: "committed" as const, updated_time: now }
                     : t.status === "archived" ? t : { ...t, status: "archived" as const, updated_time: now },
             );
 
@@ -1719,13 +1730,14 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const isTarget = (a: typeof allAccounts[number]) => {
                 const dest = String(a.destination || "").trim();
                 if (dest) return dest === country;
-                if (country === "法国") return (a.platforms || []).some((p: string) => p === "fv" || p === "tls");
-                if (country === "西班牙") return (a.platforms || []).some((p: string) => p === "bls" || p === "es");
-                return false;
+                const platforms = (a.platforms || []) as PoolPlatform[];
+                if (platforms.some((p) => p === "bls" || p === "es")) return country === "西班牙";
+                if (platforms.includes("fv")) return country === "法国";
+                const possibleTracks = tracks.filter((track) => track.status !== "archived"
+                    && track.platforms.some((platform) => platforms.some((accountPlatform) => accountPlatform === platform)));
+                // Legacy accounts without a unique route need manual review.
+                return possibleTracks.length !== 1 || possibleTracks[0].id === target.id;
             };
-            if (!allAccounts.some((a) => isTarget(a) && String(a.actual_place || "").trim())) {
-                throw "目标路线尚未确认预约，无法锁定";
-            }
             const visaType = target.visa_type;
             let archivedCount = 0;
             for (const a of allAccounts.filter((acc) => !isTarget(acc))) {

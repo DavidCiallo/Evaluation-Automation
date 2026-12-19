@@ -32,11 +32,16 @@ export class AccountPoolListResponse {
 
 export class AccountPoolPlanRequest {
     public order_id: string;
+    public platform?: PoolPlatform;
+    public add_another?: boolean;
     public auth?: string;
 
     constructor(data: any) {
         if (!data.order_id) throw new Error("order_id is required");
         this.order_id = String(data.order_id);
+        if (data.platform !== undefined && !POOL_PLATFORMS.some(({ value }) => value === data.platform)) throw new Error("无效的办签平台");
+        this.platform = data.platform;
+        this.add_another = data.add_another === true;
         this.auth = data.auth;
     }
 
