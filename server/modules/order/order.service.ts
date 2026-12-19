@@ -1,3 +1,4 @@
+import type { PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
 import { nanoid } from "nanoid";
 import { tryAutomationEvent } from "../job/event-bus";
 import Repository from "../../lib/repository";
@@ -31,6 +32,61 @@ const accountRepo: Repository<AccountEntity> = Repository.instance("Account");
 const customerRepo: Repository<CustomerEntity> = Repository.instance("Customer");
 
 const PAGE_SIZE = 20;
+const poolAccountRepo = Repository.instance<PoolAccountEntity>("AccountPool");
+
+function orderAlert(
+    order: OrderEntity,
+    evaluation: Awaited<ReturnType<typeof computeStages>>,
+    accounts: PoolAccountEntity[],
+): OrderDTO["alert"] {
+    if (order.cancelled_at || evaluation.all_done) return null;
+    const active = accounts.filter((a) => !a.archived && !a.delete_time);
+    const visaAlert = active.find((a) => a.visa_alert)?.visa_alert;
+    if (visaAlert) return { label: typeof visaAlert === "string" ? visaAlert : visaAlert.message, severe: true, kind: "visa" };
+    const materialStage = evaluation.stages.find((stage) => stage.id === "materials");
+    if (materialStage && materialStage.state !== "done" && materialStage.state !== "skipped") {
+        const today = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+        const start = Date.parse(today);
+        const days = active.flatMap((account) => {
+            const match = String(account.actual_place || "").match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/);
+            if (!match) return [];
+            const appointment = Date.parse([match[1], match[2].padStart(2, "0"), match[3].padStart(2, "0")].join("-"));
+            const day = (appointment - start) / 86_400_000;
+            return day >= 0 && day <= 5 ? [day] : [];
+        });
+        if (days.length) {
+            const first = Math.min(...days);
+            return { label: first === 0 ? "今日递签·材料未齐" : "距递签 " + first + " 天·材料未齐", severe: first <= 2, kind: "sla" };
+        }
+    }
+    const hours: Record<string, number> = { form_collection: 72, info_confirmation: 72, account_allocation: 48, registration: 72, materials: 120 };
+    const index = evaluation.stages.findIndex((stage) => stage.id === evaluation.current);
+    const stage = evaluation.stages[index];
+    if (stage && hours[stage.id]) {
+        const enteredAt = evaluation.stages.slice(0, index).reverse().find((row) => row.completed_time)?.completed_time || order.create_time;
+        if (Date.now() - enteredAt > hours[stage.id] * 3_600_000) {
+            return { label: stage.label + "超时未完成", severe: false, kind: "sla" };
+        }
+    }
+    return null;
+}
+
+async function orderAlerts(orders: OrderEntity[], stageMap: Map<string, Awaited<ReturnType<typeof computeStages>>>) {
+    const alerts = new Map<string, OrderDTO["alert"]>();
+    if (!orders.length) return alerts;
+    const accounts = await poolAccountRepo.find({ order_id: { $in: orders.map((order) => order.id) } });
+    const groups = new Map<string, PoolAccountEntity[]>();
+    for (const account of accounts) {
+        const group = groups.get(account.order_id) || [];
+        group.push(account);
+        groups.set(account.order_id, group);
+    }
+    for (const order of orders) {
+        const evaluation = stageMap.get(order.id);
+        if (evaluation) alerts.set(order.id, orderAlert(order, evaluation, groups.get(order.id) || []));
+    }
+    return alerts;
+}
 
 
 async function insertOrderAndNotify(fields: Parameters<typeof orderRepo.insert>[0]): Promise<OrderEntity> {
@@ -52,7 +108,8 @@ export async function findOrders(opts: {
     start?: number | null;
     end?: number | null;
     with_counts?: boolean;
-}): Promise<{ list: OrderEntity[]; total: number; visa_type_counts: Record<string, number> }> {
+    urgent_only?: boolean;
+}) {
     let all = await orderRepo.find();
 
     const agents = [...new Set([...(opts.agent_ids || []), ...(opts.agent_id ? [opts.agent_id] : [])])];
@@ -74,16 +131,16 @@ export async function findOrders(opts: {
     if (opts.status === "cancelled") all = all.filter((o) => !!o.cancelled_at);
     else if (opts.status !== "all") all = all.filter((o) => !o.cancelled_at);
 
-    // 阶段要在分页之前筛，否则只能筛到当前这一页；使用批量评估避免 N+1 查库
-    if (opts.stages && opts.stages.length > 0) {
-        const want = new Set(opts.stages);
-        const { evaluateOrderStagesBatch } = await import("./stage.service");
-        const stageMap = await evaluateOrderStagesBatch(all);
-        all = all.filter((o) => {
-            const ev = stageMap.get(o.id);
-            return !!ev?.current && want.has(ev.current);
-        });
+    // Evaluate the filtered population before pagination so warning counts cover every page.
+    const { evaluateOrderStagesBatch } = await import("./stage.service");
+    const stageMap = await evaluateOrderStagesBatch(all);
+    if (opts.stages?.length) {
+        const wanted = new Set(opts.stages);
+        all = all.filter((order) => wanted.has(stageMap.get(order.id)?.current || ""));
     }
+    const alerts = await orderAlerts(all, stageMap);
+    const urgentCount = [...alerts.values()].filter(Boolean).length;
+    if (opts.urgent_only) all = all.filter((order) => alerts.get(order.id));
 
     const visa_type_counts: Record<string, number> = {};
     if (opts.with_counts) {
@@ -96,7 +153,7 @@ export async function findOrders(opts: {
     const total = all.length;
     const offset = (opts.page - 1) * PAGE_SIZE;
     const list = all.slice(offset, offset + PAGE_SIZE);
-    return { list, total, visa_type_counts };
+    return { list, total, visa_type_counts, urgent_count: urgentCount, evaluation: { stageMap, alerts } };
 }
 
 export async function findOne(id: string): Promise<OrderEntity | null> {
@@ -313,10 +370,9 @@ export async function mergeOrders(targetId: string, sourceIds: string[], by: str
         // 表单/材料/确认单/账号的 customer_id 指向客户行的本地 id，客户行合并或换 id 时必须同步重映射
         const remap = new Map<string, string>();
         for (const c of effectiveCustomers(src)) {
-            const cn = normName(c.name);
-            const same =
-                (c.customer_id ? customers.find((x) => x.customer_id && x.customer_id === c.customer_id) : undefined) ||
-                (cn ? customers.find((x) => normName(x.name) === cn) : undefined);
+            const same = c.customer_id
+                ? customers.find((x) => x.customer_id === c.customer_id)
+                : undefined;
             if (same) {
                 remap.set(c.id, same.id);
                 if (!same.customer_id && c.customer_id) same.customer_id = c.customer_id;
@@ -826,6 +882,7 @@ export async function toDTO(order: OrderEntity): Promise<OrderDTO> {
     const sumMap = await resolveApplicantsSummaries([order]);
     const detailMap = await resolveApplicantsDetail([order]);
     const evaluation = await computeStages(order);
+    const accounts = await poolAccountRepo.find({ order_id: order.id });
     return new OrderDTO(order, {
         agent_names: (order.agent_ids || []).map((id) => nameMap.get(id) || id),
         applicants_summary: sumMap.get(order.id) || [],
@@ -834,25 +891,35 @@ export async function toDTO(order: OrderEntity): Promise<OrderDTO> {
         current_stage: evaluation.current,
         stages_done: evaluation.all_done,
         duration_ms: evaluation.duration_ms,
+        alert: orderAlert(order, evaluation, accounts),
     });
 }
 
-export async function toDTOs(orders: OrderEntity[], withStages = false): Promise<OrderDTO[]> {
+export async function toDTOs(
+    orders: OrderEntity[],
+    withStages = false,
+    evaluation?: {
+        stageMap: Map<string, Awaited<ReturnType<typeof computeStages>>>;
+        alerts: Map<string, OrderDTO["alert"]>;
+    },
+): Promise<OrderDTO[]> {
     const [nameMap, sumMap] = await Promise.all([
         resolveAgentNames(orders.flatMap((o) => o.agent_ids || [])),
         resolveApplicantsSummaries(orders),
     ]);
-    let stageMap = new Map<string, Awaited<ReturnType<typeof computeStages>>>();
-    if (withStages) {
+    let stageMap = evaluation?.stageMap || new Map<string, Awaited<ReturnType<typeof computeStages>>>();
+    if (withStages && !evaluation) {
         const { evaluateOrderStagesBatch } = await import("./stage.service");
         stageMap = await evaluateOrderStagesBatch(orders);
     }
+    const alerts = evaluation?.alerts;
     return orders.map(
         (o) => new OrderDTO(o, {
             agent_names: (o.agent_ids || []).map((id) => nameMap.get(id) || id),
             applicants_summary: sumMap.get(o.id) || [],
             applicants_detail: [],
-            stages: stageMap.get(o.id)?.stages,
+            stages: withStages ? stageMap.get(o.id)?.stages : undefined,
+            alert: alerts?.get(o.id),
             current_stage: stageMap.get(o.id)?.current ?? null,
             stages_done: stageMap.get(o.id)?.all_done ?? false,
             duration_ms: stageMap.get(o.id)?.duration_ms ?? null,
@@ -945,7 +1012,7 @@ export async function batchRunOrderAction(
                 .map((id) => String(id || "").trim())
                 .filter(Boolean),
         ),
-    ].slice(0, 50);
+    ];
 
     if (ids.length === 0) {
         return { total: 0, succeeded: 0, failed: 0, results: [] };
@@ -1420,9 +1487,9 @@ export async function computeOrderNextActions(
         }
 
         // 5. 材料准备
-        if (currentStage === "materials") {
+        if (currentStage) {
             const now = Date.now();
-            const today = new Date(now).toISOString().slice(0, 10);
+            const today = new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
             const todayStartMs = Date.parse(`${today}T00:00:00Z`);
             let minDaysLeft: number | null = null;
             for (const acc of activeAccounts) {
@@ -1445,18 +1512,17 @@ export async function computeOrderNextActions(
             const materialsInitialized =
                 customers.length > 0 && customers.every((c) => (matsByCustomer[c.id] || []).length > 0);
             const materialsAllReady =
-                materialsInitialized && allItems.length > 0 && allItems.every((it) => it.status === "ready");
+                materialsInitialized && allItems.length > 0 && allItems.every((it) => it.status === "ready" && !it.needs_replacement);
 
-            if (minDaysLeft !== null) {
+            if (currentStage === "materials" && minDaysLeft !== null && !materialsAllReady) {
                 actions.push({
                     action_key: "urgent_materials",
-                    label: "临近递签，立即核对并打包材料",
+                    label: "临近递签，立即核对材料",
                     urgency: "high",
                     reason: `距递签仅剩 ${minDaysLeft} 天且材料未齐备`,
                     stage_id: "materials",
-                    batch_action: "auto_init_materials",
                 });
-            } else if (!materialsInitialized) {
+            } else if (currentStage === "materials" && !materialsInitialized) {
                 actions.push({
                     action_key: "auto_init_materials",
                     label: "初始化默认材料清单",
@@ -1465,7 +1531,7 @@ export async function computeOrderNextActions(
                     stage_id: "materials",
                     batch_action: "auto_init_materials",
                 });
-            } else if (materialsAllReady && !std.materials_zip_url) {
+            } else if (materialsAllReady && allItems.some((it) => it.file_url) && !std.materials_zip_url) {
                 actions.push({
                     action_key: "pack_materials",
                     label: "打包材料并推送 VisaGo",

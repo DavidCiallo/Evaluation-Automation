@@ -307,8 +307,9 @@ export function OrderDetailPage() {
         if (!params.id) return
         try {
             const res: any = await jobApi.orderStatus({ order_id: params.id || "", auth })
-            setJob((res?.data?.latest as JobDTO) || null)
-            setJobPending(!!res?.data?.pending)
+            if (!res?.data || res?.success === false) return
+            setJob((res.data.latest as JobDTO) || null)
+            setJobPending(Boolean(res.data.pending))
         } catch {
             /* 后台状态拿不到时不影响页面 */
         }
@@ -318,8 +319,12 @@ export function OrderDetailPage() {
         if (!order) return
         setRunningJob(true)
         try {
-            await jobApi.runOrder({ order_id: order.id, auth })
+            const response: any = await jobApi.runOrder({ order_id: order.id, auth })
+            if (response?.success === false) throw new Error(response.message || "评估任务创建失败")
+            if (response?.data?.already_pending) toast.info("该订单已有评估任务等待处理")
+            setJobPending(true)
             await loadJob()
+            await load({ silent: true })
         } catch (e: any) {
             toast.error(e?.message || "评估任务创建失败")
         } finally {
@@ -349,7 +354,7 @@ export function OrderDetailPage() {
         }
         loadPoolAccounts(order.id)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [order?.id, order?.version])
+    }, [order?.id, order?.version, poolAccounts])
 
     useEffect(() => {
         setAiFollowUp(null)
@@ -496,21 +501,29 @@ export function OrderDetailPage() {
     }
 
     useEffect(() => {
-        if (!jobPending) return
-        const id = setInterval(async () => {
-            const before = job?.id
+        if (!jobPending || !params.id) return
+        let cancelled = false
+        let polling = false
+        const timer = setInterval(async () => {
+            if (polling) return
+            polling = true
             try {
                 const res: any = await jobApi.orderStatus({ order_id: params.id || "", auth })
-                setJob((res?.data?.latest as JobDTO) || null)
-                setJobPending(!!res?.data?.pending)
-                if (!res?.data?.pending && res?.data?.latest?.id !== before) load()
+                if (cancelled || res?.success === false || !res?.data) return
+                setJob((res.data.latest as JobDTO) || null)
+                setJobPending(Boolean(res.data.pending))
+                if (!res.data.pending) {
+                    await Promise.all([load({ silent: true }), loadPoolAccounts(params.id || "")])
+                }
             } catch {
-                /* 忽略单次失败，下一轮再试 */
+                // The next tick will try again.
+            } finally {
+                polling = false
             }
         }, 3000)
-        return () => clearInterval(id)
+        return () => { cancelled = true; clearInterval(timer) }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [jobPending, job?.id, params.id])
+    }, [jobPending, params.id])
 
     const onAddRemark = async () => {
         if (!order || !remark.trim()) return
@@ -533,19 +546,7 @@ export function OrderDetailPage() {
     const clientPlugins = getEnabledClientOrderPlugins()
     const remarks = [...(order.remarks || [])].sort((a, b) => b.time - a.time)
     const visaAlertAccounts = poolAccounts.filter((a) => !!a.visa_alert)
-    const latestSlaWarning = (() => {
-        for (const r of remarks) {
-            if (!r.content || !r.content.includes("[SLA 预警")) continue
-            const lines = r.content
-                .split(/\r?\n/)
-                .map((line) => line.trim())
-                .filter((line) => line.includes("[SLA 预警"))
-            if (lines.length > 0) {
-                return { text: lines[lines.length - 1], time: r.time }
-            }
-        }
-        return null
-    })()
+    const latestSlaWarning = order.alert?.kind === "sla" ? order.alert.label : null
     const hasUrgentAlerts = visaAlertAccounts.length > 0 || !!latestSlaWarning
     const hasSevereVisaAlert = visaAlertAccounts.some((a) =>
         /拒签|拒绝|取消|refus|reject|cancel/i.test(a.visa_alert?.message || ""),
@@ -588,10 +589,10 @@ export function OrderDetailPage() {
                 {order.cancelled_at ? <Badge variant="destructive">已取消</Badge> : null}
                 <div className="text-muted-foreground flex items-center gap-2 text-xs">
                     {jobPending ? (
-                        <Badge>评估中…</Badge>
+                        <Badge>{job?.status === "running" ? "评估执行中" : "评估排队中"}</Badge>
                     ) : job ? (
                         <span>
-                            {job.status === "succeeded" ? "最近评估" : "最近评估失败"} {fmtStamp(job.finished_time || job.create_time)}
+                            {job.status === "queued" ? "评估排队中" : job.status === "running" ? "评估执行中" : job.status === "succeeded" ? "最近评估" : "最近评估失败"} {fmtStamp(job.finished_time || job.create_time)}
                             {job.status === "succeeded" && job.pending_gaps > 0
                                 ? ` · 待办 ${job.pending_gaps}${job.action_gaps === 0 ? "（自动处理中）" : ""}`
                                 : job.status === "succeeded"
@@ -768,12 +769,8 @@ export function OrderDetailPage() {
                         {latestSlaWarning && (
                             <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-900 dark:text-amber-200">
                                 <div className="min-w-0 flex-1 space-y-0.5">
-                                    <div className="font-medium break-words">{latestSlaWarning.text}</div>
-                                    {latestSlaWarning.time && (
-                                        <div className="text-muted-foreground text-[11px]">
-                                            记录于 {new Date(latestSlaWarning.time).toLocaleString("zh-CN", { hour12: false })}
-                                        </div>
-                                    )}
+                                    <div className="font-medium break-words">{latestSlaWarning}</div>
+
                                 </div>
                                 <Button
                                     type="button"

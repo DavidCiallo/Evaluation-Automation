@@ -50,6 +50,7 @@ export interface OrderEntity {
     source: OrderSource;
     /** 外部系统的订单 id，用于同步去重（目前是 VisaGo 的订单 id） */
     external_id?: string;
+    visago_materials_pending?: string | null;
     case_id?: string;
     order_seq?: number;
     chat_id: string;
@@ -96,6 +97,7 @@ export class OrderDTO {
     public stages: OrderStageView[];
     public current_stage: OrderStageId | null;
     public stages_done: boolean;
+    public alert: { label: string; severe: boolean; kind: "visa" | "sla" } | null;
     public duration_ms: number | null;
 
     constructor(
@@ -107,6 +109,7 @@ export class OrderDTO {
             stages?: OrderStageView[];
             current_stage?: OrderStageId | null;
             stages_done?: boolean;
+            alert?: OrderDTO["alert"];
             duration_ms?: number | null;
         },
     ) {
@@ -137,6 +140,7 @@ export class OrderDTO {
         this.stages = extra?.stages || [];
         this.current_stage = extra?.current_stage ?? null;
         this.stages_done = extra?.stages_done ?? false;
+        this.alert = extra?.alert ?? null;
         this.duration_ms = extra?.duration_ms ?? null;
     }
 }

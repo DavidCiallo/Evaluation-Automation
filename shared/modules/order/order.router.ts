@@ -30,6 +30,7 @@ export const orderRoutes = {
             end?: number;
             with_stages?: boolean;
             with_counts?: boolean;
+            urgent_only?: boolean;
             auth?: string;
         },
         response: {} as OrderListResponse,

@@ -41,6 +41,7 @@ import { startMikeIngest } from "../modules/form/mike-ingest";
 import { startEmailLinkJob } from "../modules/email/email.service";
 import { startVisaStatusJob } from "../modules/account-pool/visa-status.service";
 import { startConfirmationSyncJob } from "../modules/confirmation/confirmation.service";
+import { startMaterialDeliveryRetry } from "../modules/visago/visago-materials";
 import { startJobScheduler } from "../modules/job/job.service";
 import { startVisagoSync } from "../modules/visago/visago-sync";
 import { isWxConfigured } from "../lib/wx";
@@ -103,6 +104,7 @@ startEmailLinkJob();
 startVisaStatusJob();
 startConfirmationSyncJob();
 startJobScheduler();
+startMaterialDeliveryRetry();
 startVisagoSync();
 
 // @ts-ignore

@@ -20,7 +20,7 @@ import { typeformClient } from "../../lib/typeform-client";
 
 async function list(request: OrderListRequest) {
     const req = OrderListRequest.self(request);
-    const { list, total, visa_type_counts } = await svc.findOrders({
+    const { list, total, visa_type_counts, urgent_count, evaluation } = await svc.findOrders({
         page: req.page,
         status: req.status,
         agent_id: req.agent_id,
@@ -31,8 +31,9 @@ async function list(request: OrderListRequest) {
         start: req.start,
         end: req.end,
         with_counts: !!req.with_counts,
+        urgent_only: req.urgent_only,
     });
-    return { list: await svc.toDTOs(list, !!req.with_stages), total, visa_type_counts };
+    return { list: await svc.toDTOs(list, !!req.with_stages, evaluation), total, visa_type_counts, urgent_count };
 }
 
 async function detail(request: OrderDetailRequest) {

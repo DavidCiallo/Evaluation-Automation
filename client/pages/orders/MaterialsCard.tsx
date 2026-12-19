@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Card, CardContent, CardHeader, CardTitle } from "../../components/ui/card";
 import { Button } from "../../components/ui/button";
 import { Input } from "../../components/ui/input";
@@ -161,6 +161,10 @@ export function MaterialsCard({
     const markAllReady = async (cid: string) => {
         const items = matMap[cid] || [];
         if (items.length === 0) return;
+        if (items.some((item) => item.needs_replacement)) {
+            toast.error("请先替换与当前递签国不符的材料");
+            return;
+        }
         const now = Date.now();
         const nextItems = items.map((it) =>
             it.status === "ready" ? it : { ...it, status: "ready" as OrderMaterialStatus, updated_at: now },
@@ -305,7 +309,7 @@ export function MaterialsCard({
                 const hitIdx = existing.findIndex(
                     (it) =>
                         (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
-                        !it.file_url,
+                        (!it.file_url || it.needs_replacement),
                 );
                 if (hitIdx >= 0) {
                     existing[hitIdx] = {
@@ -358,8 +362,13 @@ export function MaterialsCard({
                 payload: {},
                 auth,
             });
+            if (res?.success === false) throw new Error(res.message || "打包失败");
             const info = res?.data?.result;
             await reload();
+            if (info?.delivery_status === "pending") {
+                toast.info("材料包已生成，等待 VisaGo 接收，系统将自动重试");
+                return;
+            }
             toast.success(
                 info?.pushed_to_visago
                     ? `已打包 ${info.file_count} 份材料并自动推送至 VisaGo`
@@ -367,6 +376,41 @@ export function MaterialsCard({
             );
         } catch (e: any) {
             toast.error(`打包失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setPacking(false);
+        }
+    };
+
+    const delivery = std.materials_visago_delivery;
+    useEffect(() => {
+        if (delivery?.status !== "pending") return;
+        let checking = false;
+        const timer = setInterval(async () => {
+            if (checking) return;
+            checking = true;
+            try { await reload(); } finally { checking = false; }
+        }, 15_000);
+        return () => clearInterval(timer);
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [order.id, delivery?.status]);
+
+    const retryDelivery = async () => {
+        setPacking(true);
+        try {
+            const res: any = await orderApi.pluginAction({
+                id: order.id,
+                plugin_id: STANDARD_PLUGIN_ID,
+                action: "retry-material-delivery",
+                payload: {},
+                auth,
+            });
+            if (res?.success === false) throw new Error(res.message || "重试推送失败");
+            await reload();
+            if (res?.data?.result?.delivery_status === "sent") toast.success("VisaGo 已确认收到材料包");
+            else if (res?.data?.result?.delivery_status === "pending") toast.info("仍在等待 VisaGo 接收");
+            else toast.info("当前没有可推送的材料包");
+        } catch (error: any) {
+            toast.error(error?.message || "重试推送失败");
         } finally {
             setPacking(false);
         }
@@ -417,15 +461,21 @@ export function MaterialsCard({
                             材料齐备于 {formatDateTime(std.materials_ready_at)}
                         </span>
                     )}
-                    {std.materials_visago_pushed_at ? (
+                    {delivery?.status === "pending" ? (
+                        <>
+                            <span className="text-amber-700">{delivery.error || "等待 VisaGo 接收"} · 将自动重试</span>
+                            <Button size="sm" variant="outline" disabled={packing || saving} onClick={retryDelivery}>重试推送</Button>
+                        </>
+                    ) : std.materials_visago_pushed_at ? (
                         <span className="inline-flex items-center gap-1 rounded-full border border-emerald-200 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700">
                             <CheckCircle2 className="size-3" />
                             已推送 VisaGo · {formatDateTime(std.materials_visago_pushed_at)}
                         </span>
-                    ) : std.materials_zip_url ? (
-                        <span className="inline-flex items-center rounded-full border border-zinc-200 bg-zinc-50 px-2 py-0.5 text-[11px] text-zinc-500">
-                            未推送 VisaGo
-                        </span>
+                    ) : std.materials_zip_url && order.source === "visago" ? (
+                        <>
+                            <span className="text-muted-foreground">未推送 VisaGo</span>
+                            <Button size="sm" variant="outline" disabled={packing || saving} onClick={retryDelivery}>推送现有材料包</Button>
+                        </>
                     ) : null}
                 </div>
             )}

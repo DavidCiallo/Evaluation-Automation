@@ -132,6 +132,7 @@ export interface OrderMaterialItem {
     scope?: "common" | "country";
     /** 国家专属材料当前对应的国家名，如 法国 / 西班牙 */
     country?: string;
+    needs_replacement?: boolean;
     file_url?: string;
     file_name?: string;
     note?: string;
@@ -233,6 +234,12 @@ export interface StandardPluginData {
     materials_by_customer?: Record<string, OrderMaterialItem[]>;
     /** 打包后的材料压缩包下载链接 */
     materials_zip_url?: string;
+    materials_visago_delivery?: {
+        target: string;
+        status: "pending" | "sent";
+        error?: string;
+        next_attempt_at?: number;
+    } | null;
     materials_zip_name?: string;
     materials_ready_at?: number;
     materials_visago_pushed_at?: number | null;

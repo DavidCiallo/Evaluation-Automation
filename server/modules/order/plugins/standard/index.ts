@@ -51,6 +51,33 @@ async function resolveCustomerIdByName(name: string): Promise<string | null> {
     return created.id;
 }
 
+function countryChangeMaterials(std: StandardPluginData, oldCountry: string, country: string, now: number): Partial<StandardPluginData> {
+    if (oldCountry === country) return {};
+    const materials = Object.entries(std.materials_by_customer || {}).map(([id, items]) => [
+        id,
+        items.map((item) => {
+            const countrySpecific = item.scope === "country" || /(申请表|行程单|预约信|确认信|机票|酒店|解释信)/.test(item.name);
+            if (!countrySpecific || item.country === country) return item;
+            return {
+                ...item,
+                scope: "country" as const,
+                needs_replacement: Boolean(item.file_url),
+                status: item.status === "ready" ? "preparing" as const : item.status,
+                note: "递签国已改为 " + country + "，请核对并更新材料",
+                updated_at: now,
+            };
+        }),
+    ]);
+    return {
+        materials_by_customer: Object.fromEntries(materials),
+        materials_zip_url: "",
+        materials_zip_name: "",
+        materials_visago_delivery: null,
+        materials_visago_pushed_at: null,
+        materials_ready_at: 0,
+    };
+}
+
 function extractionToDraft(ex: IntentDraftData, orderName: string): OrderInfoDraft {
     const customer: OrderCustomerInfo = {
         id: nanoid(8),
@@ -833,22 +860,42 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             let allReady = customers.length > 0;
             let anyFileUrl = false;
             for (const c of customers) {
-                const items = nextMatMap[c.id] || [];
+                const previous = std.materials_by_customer?.[c.id] || [];
+                const items = (nextMatMap[c.id] || []).map((item) => {
+                    const old = previous.find((row) => row.id === item.id && row.needs_replacement);
+                    if (!old) return item;
+                    if (item.file_url && item.file_url !== old.file_url) {
+                        return { ...item, needs_replacement: false, country: c.destination || undefined, note: undefined };
+                    }
+                    return { ...item, needs_replacement: true, status: "preparing" as const };
+                });
+                nextMatMap[c.id] = items;
                 if (items.length === 0 || !items.every((it) => it.status === "ready")) {
                     allReady = false;
-                    break;
                 }
                 if (items.some((it) => Boolean(it.file_url))) {
                     anyFileUrl = true;
                 }
             }
 
+            const packageInputs = (map: Record<string, OrderMaterialItem[]>) => JSON.stringify(
+                customers.map((customer) => (map[customer.id] || []).map((item) =>
+                    [item.name, item.status, item.file_url, item.file_name, Boolean(item.needs_replacement)],
+                )),
+            );
+            const packageChanged = packageInputs(nextMatMap) !== packageInputs(std.materials_by_customer || {});
             await ctx.setPluginData(STANDARD_PLUGIN_ID, {
                 materials_by_customer: nextMatMap,
                 materials_ready_at: allReady ? (std.materials_ready_at || Date.now()) : null,
+                ...(packageChanged ? {
+                    materials_zip_url: "",
+                    materials_zip_name: "",
+                    materials_visago_pushed_at: null,
+                    materials_visago_delivery: null,
+                } : {}),
             });
 
-            if (allReady && anyFileUrl) {
+            if (allReady && anyFileUrl && (packageChanged || !std.materials_zip_url)) {
                 const { emitEvent } = await import("../../../automation/automation.service");
                 void emitEvent({
                     type: "materials.ready",
@@ -877,7 +924,11 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const entries: Array<{ name: string; data: Uint8Array }> = [];
             const uploadsDir = path.join(process.cwd(), "data", "uploads");
             const mediaDir = path.join(process.cwd(), "data", "media");
-            for (const [cid, items] of Object.entries(matMap)) {
+            for (const { id: cid } of customers) {
+                const items = matMap[cid] || [];
+                if (!items.length || items.some((it) => it.status !== "ready" || it.needs_replacement)) {
+                    throw "申请人材料尚未齐备，请核对清单后再打包";
+                }
                 const prefix = customers.length > 1 ? `${nameOf(cid)}_` : "";
                 for (const it of items || []) {
                     if (!it.file_url) continue;
@@ -885,7 +936,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     const uploadPath = path.join(uploadsDir, fname);
                     const mediaPath = path.join(mediaDir, fname);
                     const full = fs.existsSync(uploadPath) ? uploadPath : (fs.existsSync(mediaPath) ? mediaPath : "");
-                    if (!full) continue;
+                    if (!full) throw "材料文件已失效，请重新上传后再打包";
                     const ext = path.extname(it.file_name || fname) || "";
                     const entryName = `${prefix}${it.name}${ext}`;
                     entries.push({ name: entryName, data: fs.readFileSync(full) });
@@ -896,45 +947,13 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const zipBuf = buildZip(entries);
             const zipFilename = `${(order.order_name || order.id).replace(/[\\/:*?"<>|\s]+/g, "_")}_材料包.zip`;
             const saved = await saveSurveyUpload(zipFilename, zipBuf.toString("base64"));
-            const readyAt = Date.now();
-            await ctx.setPluginData(STANDARD_PLUGIN_ID, {
-                materials_zip_url: saved.url,
-                materials_zip_name: zipFilename,
-                materials_ready_at: readyAt,
-            });
-
-            // 若订单来自 VisaGo，自动推送压缩包链接给 VisaGo
             const visagoOrderId =
-                String((order as any).external_id || "").trim() ||
+                String(order.external_id || "").trim() ||
                 (JSON.stringify(order.remarks || []).match(/VisaGo[^\w]*([A-Z0-9_-]{4,12})/i)?.[1] || "");
-            let pushedToVisaGo = false;
-            if (visagoOrderId) {
-                const visagoBase = process.env.VISAGO_BASE_URL || "http://192.168.1.14:4200";
-                const publicOrigin = process.env.STUDIO_PUBLIC_URL || "https://studio.noworrytourism.cn";
-                try {
-                    const r = await fetch(`${visagoBase}/api/visa/order/materials-webhook`, {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({
-                            order_id: visagoOrderId,
-                            zip_url: `${publicOrigin}${saved.url}`,
-                            zip_name: zipFilename,
-                        }),
-                        signal: AbortSignal.timeout(5000),
-                    });
-                    pushedToVisaGo = r.ok;
-                } catch (e) {
-                    console.warn("[pack-materials] push to VisaGo failed:", e);
-                }
-            }
-
-            let visagoPushedAt: number | null = null;
-            if (pushedToVisaGo) {
-                visagoPushedAt = Date.now();
-                await ctx.setPluginData(STANDARD_PLUGIN_ID, {
-                    materials_visago_pushed_at: visagoPushedAt,
-                });
-            }
+            const { saveMaterialPackage, deliverMaterialPackage } = await import("../../../visago/visago-materials");
+            await saveMaterialPackage(order, saved.url, zipFilename, visagoOrderId);
+            const deliveryStatus = await deliverMaterialPackage(order.id, true);
+            const pushedToVisaGo = deliveryStatus === "sent";
 
             const { emitEvent } = await import("../../../automation/automation.service");
             void emitEvent({
@@ -949,8 +968,13 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 zip_name: zipFilename,
                 file_count: entries.length,
                 pushed_to_visago: pushedToVisaGo,
-                materials_visago_pushed_at: visagoPushedAt,
+                delivery_status: deliveryStatus,
             };
+        },
+
+        "retry-material-delivery": async (order: OrderEntity) => {
+            const { deliverMaterialPackage } = await import("../../../visago/visago-materials");
+            return { delivery_status: await deliverMaterialPackage(order.id, true) };
         },
 
         "classify-materials": async (_order: OrderEntity, payload: any) => {
@@ -1562,12 +1586,13 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     note: `已转签至 ${country}`,
                 });
             }
+            const targetTrack = prevTracks.find((t) => t.country === country && t.status !== "archived");
             const nextTracks = prevTracks.map((t) =>
-                t.country === country
+                t.id === targetTrack?.id
                     ? { ...t, status: "primary" as const, updated_time: now, note: note || t.note }
                     : { ...t, status: "archived" as const, updated_time: now },
             );
-            if (!nextTracks.some((t) => t.country === country)) {
+            if (!targetTrack) {
                 nextTracks.push({
                     id: nanoid(6),
                     country,
@@ -1575,6 +1600,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     platforms,
                     status: "primary",
                     created_time: now,
+                    updated_time: now,
                     note: note || undefined,
                 });
             }
@@ -1595,31 +1621,12 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 };
             });
 
-            // 5. 标记国家专属材料需要更新（通用材料保持 ready 复用）
-            const nextMaterials: Record<string, any[]> = {};
-            for (const [cid, items] of Object.entries(std.materials_by_customer || {})) {
-                nextMaterials[cid] = (items || []).map((it: any) => {
-                    const isCountrySpecific =
-                        it.scope === "country" || /(申请表|行程单|预约信|确认信|机票|酒店|解释信)/.test(String(it.name || ""));
-                    if (isCountrySpecific && it.country !== country) {
-                        return {
-                            ...it,
-                            scope: "country",
-                            status: it.status === "ready" ? "preparing" : it.status,
-                            note: `已转签 ${country}，请更新为 ${country} 版本`,
-                            updated_at: now,
-                        };
-                    }
-                    return { ...it, scope: it.scope || "common" };
-                });
-            }
-
             await ctx.setPluginData(STANDARD_PLUGIN_ID, {
                 country_tracks: nextTracks,
                 draft: nextDraft,
                 confirmed: nextConfirmed,
                 forms: nextForms,
-                ...(Object.keys(nextMaterials).length > 0 ? { materials_by_customer: nextMaterials } : {}),
+                ...countryChangeMaterials(std, oldCountry, country, now),
             });
 
             const orderRepo = Repository.instance<any>("Order");
@@ -1689,42 +1696,41 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         /** 竞速收口：锁定最终递签国家，将其余备选国家与账号自动归档 */
         "commit-country": async (order: OrderEntity, payload: any, ctx: PluginContext) => {
             const country = String(payload?.country || "").trim();
-            if (!country) throw "请选择要锁定的国家";
+            const trackId = String(payload?.track_id || "").trim();
+            if (order.cancelled_at) throw "已取消的订单不能锁定递签国";
             const std: StandardPluginData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
             const customers = std.draft?.customers || std.confirmed?.customers || [];
             const now = Date.now();
-            const oldCountry = customers[0]?.destination || "";
+            const oldCountry = customers[0]?.destination || (order.visa_type === "fr" ? "法国" : order.visa_type === "es" ? "西班牙" : "");
 
-            const tracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
-            const target = tracks.find((t) => t.country === country);
-            const visaType = target?.visa_type || (country === "法国" ? "fr" : country === "西班牙" ? "es" : "schengen");
+            const tracks = std.country_tracks || [];
+            const candidates = tracks.filter((t) => t.status !== "archived" && t.country === country && (!trackId || t.id === trackId));
+            if (candidates.length !== 1) throw "请选择有效的递签路线";
+            const [target] = candidates;
             const nextTracks = tracks.map((t) =>
-                t.country === country
+                t.id === target.id
                     ? { ...t, status: "committed" as const, updated_time: now }
-                    : { ...t, status: "archived" as const, updated_time: now },
+                    : t.status === "archived" ? t : { ...t, status: "archived" as const, updated_time: now },
             );
-            if (!target) {
-                nextTracks.push({
-                    id: nanoid(6),
-                    country,
-                    visa_type: visaType,
-                    platforms: country === "法国" ? ["fv", "tls"] : country === "西班牙" ? ["bls"] : ["vfs"],
-                    status: "committed",
-                    created_time: now,
-                });
-            }
 
             const Repository = (await import("../../../../lib/repository")).default;
             const accountRepo = Repository.instance<any>("AccountPool");
-            const allAccounts = await accountRepo.find({ order_id: order.id }, { limit: 200 });
+            const allAccounts = (await accountRepo.find({ order_id: order.id })).filter((a) => !a.archived && !a.delete_time);
+            const isTarget = (a: typeof allAccounts[number]) => {
+                const dest = String(a.destination || "").trim();
+                if (dest) return dest === country;
+                if (country === "法国") return (a.platforms || []).some((p: string) => p === "fv" || p === "tls");
+                if (country === "西班牙") return (a.platforms || []).some((p: string) => p === "bls" || p === "es");
+                return false;
+            };
+            if (!allAccounts.some((a) => isTarget(a) && String(a.actual_place || "").trim())) {
+                throw "目标路线尚未确认预约，无法锁定";
+            }
+            const visaType = target.visa_type;
             let archivedCount = 0;
-            for (const a of allAccounts) {
-                const dest = (a.destination || "").trim();
-                const isTarget = dest === country || (!dest && country === "法国" && (a.platforms || []).some((p: string) => p === "fv" || p === "tls"));
-                if (!a.archived && !isTarget) {
-                    await accountRepo.update({ id: a.id }, { archived: true, archived_reason: `已锁定 ${country} 递签`, update_time: now });
-                    archivedCount++;
-                }
+            for (const a of allAccounts.filter((acc) => !isTarget(acc))) {
+                await accountRepo.update({ id: a.id }, { archived: true, archived_reason: '已锁定 ' + country + ' 递签', update_time: now });
+                archivedCount++;
             }
 
             const nextCustomers = customers.map((c) => ({ ...c, destination: country }));
@@ -1742,6 +1748,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 draft: nextDraft,
                 confirmed: nextConfirmed,
                 forms: nextForms,
+                ...countryChangeMaterials(std, oldCountry, country, now),
             });
             const orderRepo = Repository.instance<any>("Order");
             await orderRepo.update({ id: order.id }, { visa_type: visaType, update_time: now });

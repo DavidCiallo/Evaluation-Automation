@@ -41,7 +41,6 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
 
     const [editing, setEditing] = useState(false)
     const [busy, setBusy] = useState(false)
-    const [editName, setEditName] = useState("")
     const [editPrice, setEditPrice] = useState<number | null>(null)
     const [editCurrency, setEditCurrency] = useState<string | null>(null)
     const [editCustomers, setEditCustomers] = useState<OrderCustomerInfo[]>([])
@@ -75,7 +74,6 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
 
     const startEdit = () => {
         const src = draft || confirmed
-        setEditName(src?.order_name ?? order.order_name ?? "")
         setEditPrice(src?.price ?? null)
         setEditCurrency(src?.currency ?? null)
         setEditCustomers(
@@ -92,16 +90,12 @@ function OrderInfoSection({ order, std, auth, reload }: PluginSectionProps & { s
         setBusy(true)
         try {
             const cleanedCustomers = editCustomers.filter((c) => (c.name || "").trim() || c.customer_id)
-            const derivedName = cleanedCustomers.map((c) => (c.name || "").trim()).filter(Boolean).join("、") || order.customer_name || ""
-            if (derivedName && derivedName !== (order.order_name || "")) {
-                await orderApi.updateCustomerRemark({ id: order.id, customer_remark: derivedName, auth })
-            }
             await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
                 action: "edit-order-info",
                 payload: {
-                    order_name: derivedName,
+                    order_name: draft?.order_name ?? confirmed?.order_name ?? order.order_name,
                     price: editPrice,
                     currency: editCurrency,
                     customers: cleanedCustomers,

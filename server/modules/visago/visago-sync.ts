@@ -1,3 +1,4 @@
+import { flushVisagoProgress } from "./visago-progress";
 import { nanoid } from "nanoid";
 import Repository from "../../lib/repository";
 import { visagoClient, type VisagoOrder, type VisagoPassport } from "../../lib/visago-client";
@@ -170,6 +171,7 @@ async function syncExistingVisagoOrder(existing: OrderEntity, o: VisagoOrder): P
         for (const acc of targets) {
             const res = await applyVisaStatusUpdate(acc.id, {
                 status: "completed",
+                syncToVisago: false,
                 source: "auto",
                 summary: "VisaGo 状态已完结，自动同步",
                 matched_by: "rule",
@@ -276,8 +278,10 @@ export function startVisagoSync(): void {
         return;
     }
     const ms = visagoClient.intervalMs();
+    void flushVisagoProgress();
     void syncVisagoOrders().catch((e) => console.error("[visago] 首次同步失败", e));
     timer = setInterval(() => {
+        void flushVisagoProgress();
         void syncVisagoOrders().catch((e) => console.error("[visago] 同步失败", e));
     }, ms);
     console.log(`[visago] 订单同步已启动（interval=${ms}ms）`);

@@ -196,14 +196,16 @@ export function CountryTracksCard({
         }
     }
 
-    const commitCountry = async (country: string) => {
-        setCommitting(country)
+    const commitCountry = async (track: CountryTrack) => {
+        const { country } = track
+        if (!window.confirm("锁定 " + country + " 后，其余并行路线及账号将归档。确定继续？")) return
+        setCommitting(track.id)
         try {
             const res: any = await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
                 action: "commit-country",
-                payload: { country },
+                payload: { country, track_id: track.id },
                 auth,
             })
             if (res?.success === false) {
@@ -311,11 +313,12 @@ export function CountryTracksCard({
                                                     size="sm"
                                                     variant={st.tone === "green" ? "default" : "outline"}
                                                     className="h-7 text-xs"
-                                                    disabled={committing === t.country}
-                                                    onClick={() => commitCountry(t.country)}
+                                                    disabled={Boolean(committing) || st.tone !== "green"}
+                                                    title={st.tone !== "green" ? "确认预约后可锁定递签国" : undefined}
+                                                    onClick={() => commitCountry(t)}
                                                 >
                                                     <Lock className="mr-1 size-3" />
-                                                    {committing === t.country ? "锁定中…" : `锁定 ${t.country} 递签`}
+                                                    {committing === t.id ? "锁定中…" : `锁定 ${t.country} 递签`}
                                                 </Button>
                                             </div>
                                         )}

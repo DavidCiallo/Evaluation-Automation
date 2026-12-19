@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { AlertTriangle, Filter, Loader2, Users } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -96,64 +96,8 @@ function stageLabelOf(o: OrderDTO): string | null {
     return (o.stages || []).find((s) => s.state === "ready")?.label || null
 }
 
-function parseDateFromPlace(text: string): number | null {
-    const m = text.match(/(20\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})/)
-    if (!m) return null
-    const y = Number(m[1])
-    const mo = Number(m[2])
-    const d = Number(m[3])
-    if (mo < 1 || mo > 12 || d < 1 || d > 31) return null
-    const dt = new Date(y, mo - 1, d)
-    if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null
-    return dt.getTime()
-}
-
-function orderUrgency(o: OrderDTO): { label: string; severe: boolean } | null {
-    if (o.cancelled_at || o.stages_done) return null
-    const std = (o.data?.[STANDARD_PLUGIN_ID] || {}) as StandardPluginData
-    const matStage = (o.stages || []).find((s) => s.id === "materials")
-    const materialsDone = matStage
-        ? matStage.state === "done" || matStage.state === "skipped"
-        : Boolean(std.materials_ready_at)
-
-    if (!materialsDone) {
-        const placeTexts: string[] = []
-        if (typeof (o as any).actual_place === "string") placeTexts.push((o as any).actual_place)
-        if (Array.isArray((o as any).accounts)) {
-            for (const a of (o as any).accounts) {
-                if (typeof a?.actual_place === "string") placeTexts.push(a.actual_place)
-            }
-        }
-        const apptStage = (o.stages || []).find((s) => s.id === "appointment")
-        if (apptStage) {
-            for (const r of apptStage.requirements || []) {
-                if (r.detail) placeTexts.push(r.detail)
-            }
-        }
-        const now = new Date()
-        const todayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
-        let minDays: number | null = null
-        for (const text of placeTexts) {
-            const ts = parseDateFromPlace(text)
-            if (ts == null) continue
-            const diffDays = Math.round((ts - todayStart) / 86400_000)
-            if (diffDays >= 0 && diffDays <= 5) {
-                if (minDays === null || diffDays < minDays) minDays = diffDays
-            }
-        }
-        if (minDays !== null) {
-            return {
-                label: minDays === 0 ? "今日递签·材料未齐" : `距递签 ${minDays} 天·材料未齐`,
-                severe: minDays <= 2,
-            }
-        }
-    }
-
-    const hasSla = (o.remarks || []).some((r) => (r.content || "").includes("[SLA 预警"))
-    if (hasSla) {
-        return { label: "SLA 预警", severe: true }
-    }
-    return null
+function orderUrgency(order: OrderDTO) {
+    return order.alert
 }
 
 function orderDepartureCountry(o: OrderDTO): string {
@@ -253,6 +197,9 @@ export function OrdersPage() {
     const [visaTypes, setVisaTypes] = useState<string[]>(saved.visaTypes)
     const [stages, setStages] = useState<string[]>(saved.stages)
     const [customer, setCustomer] = useState("")
+    const [submittedCustomer, setSubmittedCustomer] = useState("")
+    const [urgentCount, setUrgentCount] = useState(0)
+    const listRequest = useRef(0)
     const [page, setPage] = useState(1)
     const [orders, setOrders] = useState<OrderDTO[]>([])
     const [total, setTotal] = useState(0)
@@ -269,12 +216,14 @@ export function OrdersPage() {
     }, [status, agents, visaTypes, stages, view])
 
     const load = async () => {
+        const request = ++listRequest.current
         setLoading(true)
         try {
             const res: any = await orderApi.list({
                 page,
                 status,
-                customer,
+                customer: submittedCustomer,
+                urgent_only: urgentOnly,
                 agent_ids: agents,
                 visa_types: visaTypes,
                 stages,
@@ -282,20 +231,35 @@ export function OrdersPage() {
                 with_counts: true,
                 auth,
             })
+            if (request !== listRequest.current) return
+            if (res?.success === false) throw new Error(res.message || "订单加载失败")
             setOrders((res?.data?.list as OrderDTO[]) || [])
+            setUrgentCount(res?.data?.urgent_count || 0)
             setTotal(res?.data?.total || 0)
             setTypeCounts((res?.data?.visa_type_counts as Record<string, number>) || {})
         } catch (e: any) {
-            toast.error(`加载失败: ${e?.message || ""}`)
+            if (request === listRequest.current) toast.error(e?.message || "订单加载失败")
         } finally {
-            setLoading(false)
+            if (request === listRequest.current) setLoading(false)
         }
     }
 
     useEffect(() => {
         load()
+        return () => { listRequest.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [page, status, view, agents, visaTypes, stages, urgentOnly])
+    }, [page, status, view, agents, visaTypes, stages, urgentOnly, submittedCustomer])
+
+    useEffect(() => {
+        setSelectedIds(new Set())
+    }, [status, agents, visaTypes, stages, urgentOnly, submittedCustomer])
+
+    const search = () => {
+        const next = customer.trim()
+        if (next === submittedCustomer && page === 1) { void load(); return }
+        setPage(1)
+        setSubmittedCustomer(next)
+    }
 
     const totalPages = useMemo(() => Math.max(1, Math.ceil(total / 20)), [total])
     const typeOptions = useMemo(
@@ -307,11 +271,8 @@ export function OrdersPage() {
     )
     const stageOptions = useMemo(() => ORDER_STAGES.map((s) => ({ value: s.id, label: s.label })), [])
     const clientPlugins = useMemo(() => getEnabledClientOrderPlugins(), [])
-    const urgentCount = useMemo(() => orders.filter((o) => orderUrgency(o) !== null).length, [orders])
-    const displayedOrders = useMemo(
-        () => (urgentOnly ? orders.filter((o) => orderUrgency(o) !== null) : orders),
-        [orders, urgentOnly],
-    )
+    const displayedOrders = orders
+    const offPageSelected = selectedIds.size - orders.filter((order) => selectedIds.has(order.id)).length
     const timeScale = useMemo(() => timeScaleMsPerPercent(displayedOrders), [displayedOrders])
     const bottleneckCounts = useMemo(() => {
         const counts: Record<string, number> = {}
@@ -429,7 +390,7 @@ export function OrdersPage() {
                                         ? "border-destructive/50 text-destructive hover:bg-destructive/10"
                                         : "hover:bg-muted"
                             }`}
-                            onClick={() => setUrgentOnly((v) => !v)}
+                            onClick={() => { setPage(1); setUrgentOnly((v) => !v) }}
                         >
                             <AlertTriangle className="size-3" />
                             仅看预警{urgentCount > 0 ? ` (${urgentCount})` : ""}
@@ -441,12 +402,11 @@ export function OrdersPage() {
                             onChange={(e) => setCustomer(e.target.value)}
                             onKeyDown={(e) => {
                                 if (e.key === "Enter") {
-                                    setPage(1)
-                                    load()
+                                    search()
                                 }
                             }}
                         />
-                        <Button variant="secondary" size="sm" onClick={() => { setPage(1); load() }}>
+                        <Button variant="secondary" size="sm" onClick={search}>
                             查询
                         </Button>
                         <MultiSelect
@@ -785,6 +745,7 @@ export function OrdersPage() {
                 <div className="bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur">
                     <div className="flex items-center gap-2 text-sm">
                         <span className="font-medium">已选 {selectedIds.size} 单</span>
+                        {offPageSelected > 0 && <span className="text-muted-foreground">其中 {offPageSelected} 单在其他页</span>}
                         <Button
                             variant="ghost"
                             size="sm"
