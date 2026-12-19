@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Loader2, Mail, Paperclip, RefreshCw, Search, Sparkles } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Button } from "@/client/components/ui/button"
@@ -40,6 +40,8 @@ export function NamailTab({ auth }: { auth: string }) {
     const [loadingMails, setLoadingMails] = useState(false)
     const [loadingDetail, setLoadingDetail] = useState(false)
     const [retriggering, setRetriggering] = useState(false)
+    const listRequest = useRef(0)
+    const detailRequest = useRef(0)
 
     const handleRetriggerAI = async () => {
         if (!selectedMail || retriggering) return
@@ -58,8 +60,8 @@ export function NamailTab({ auth }: { auth: string }) {
                     type: "email.received",
                     source: "namail",
                     payload: {
-                        account,
-                        mail_id: mailId,
+                        namail_account: account,
+                        namail_mail_id: mailId,
                         subject: selectedMail.subject,
                         from: selectedMail.from,
                         to: selectedMail.to || selectedMail.address || account,
@@ -101,28 +103,36 @@ export function NamailTab({ auth }: { auth: string }) {
 
     const loadMails = async (acc: string) => {
         if (!acc) return
+        const request = ++listRequest.current
+        detailRequest.current++
         setLoadingMails(true)
+        setLoadingDetail(false)
+        setMails([])
         setSelectedMail(null)
         try {
             const res: any = await emailApi.namailMails({ account: acc, limit: 50, auth })
+            if (request !== listRequest.current) return
+            if (res?.success === false) throw new Error(res.message || "加载邮件失败")
             setMails(res?.data?.list || [])
         } catch (e: any) {
+            if (request !== listRequest.current) return
             toast.error(`加载邮件失败：${e?.message || ""}`)
         } finally {
-            setLoadingMails(false)
+            if (request === listRequest.current) setLoadingMails(false)
         }
     }
 
     const openMail = async (m: NamailMail) => {
+        const request = ++detailRequest.current
         setSelectedMail(m)
         setLoadingDetail(true)
         try {
             const res: any = await emailApi.namailDetail({ account: m.account, id: m.id, auth })
-            if (res?.data?.mail) setSelectedMail(res.data.mail)
+            if (request === detailRequest.current && res?.data?.mail) setSelectedMail(res.data.mail)
         } catch {
             // keep summary
         } finally {
-            setLoadingDetail(false)
+            if (request === detailRequest.current) setLoadingDetail(false)
         }
     }
 
@@ -133,6 +143,7 @@ export function NamailTab({ auth }: { auth: string }) {
 
     useEffect(() => {
         if (selectedAcc) loadMails(selectedAcc)
+        return () => { listRequest.current++; detailRequest.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [selectedAcc])
 
@@ -145,12 +156,12 @@ export function NamailTab({ auth }: { auth: string }) {
     const filteredMails = useMemo(() => {
         const q = mailQuery.trim().toLowerCase()
         if (!q) return mails
-        return mails.filter(
-            (m) =>
-                m.subject.toLowerCase().includes(q) ||
-                m.from.toLowerCase().includes(q) ||
-                m.summary.toLowerCase().includes(q),
-        )
+        const cities = [["伦敦", "london"], ["曼彻斯特", "曼城", "manchester"], ["爱丁堡", "edinburgh"]]
+        const terms = cities.find((aliases) => aliases.includes(q)) || [q]
+        return mails.filter((mail) => {
+            const text = [mail.subject, mail.from, mail.summary].join(" ").toLowerCase()
+            return terms.some((term) => text.includes(term))
+        })
     }, [mails, mailQuery])
 
     return (
@@ -240,7 +251,7 @@ export function NamailTab({ auth }: { auth: string }) {
                 <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
                     {loadingMails && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}
                     {!loadingMails && filteredMails.length === 0 && (
-                        <p className="text-muted-foreground p-6 text-center text-xs">暂无邮件</p>
+                        <p className="text-muted-foreground p-6 text-center text-xs">{mailQuery ? "最近 50 封邮件中没有匹配结果" : "当前邮箱暂无邮件"}</p>
                     )}
                     {!loadingMails &&
                         filteredMails.map((m) => {
@@ -285,7 +296,7 @@ export function NamailTab({ auth }: { auth: string }) {
                                     size="sm"
                                     variant="outline"
                                     className="h-7 shrink-0 gap-1.5 px-2.5 text-xs"
-                                    disabled={retriggering || loadingDetail}
+                                    disabled={retriggering || loadingDetail || loadingMails}
                                     onClick={() => void handleRetriggerAI()}
                                 >
                                     {retriggering ? (

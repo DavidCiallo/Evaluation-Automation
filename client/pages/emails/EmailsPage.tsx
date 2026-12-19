@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import {
     Loader2, RefreshCw, Mail, MailPlus, ScanSearch, Wand2, Paperclip, Download, Search,
     Inbox, Server, KeyRound, Route, ShieldAlert, ExternalLink, Trash2, Copy, Send, Archive,
@@ -189,7 +189,10 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
         return () => clearTimeout(t)
     }, [searchInput])
 
+    const emailRequest = useRef(0)
+
     const loadEmails = async (p = page) => {
+        const request = ++emailRequest.current
         setLoading(true)
         try {
             const res: any = await emailApi.list({
@@ -203,19 +206,22 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                 limit: PAGE_SIZE,
                 auth,
             })
+            if (request !== emailRequest.current) return
             setEmails((res?.data?.list as EmailDTO[]) || [])
             setTotal(Number(res?.data?.total || 0))
             setPage(p)
         } catch (e: any) {
+            if (request !== emailRequest.current) return
             toast.error(`加载邮件失败: ${e?.message || ""}`)
         } finally {
-            setLoading(false)
+            if (request === emailRequest.current) setLoading(false)
         }
     }
 
     useEffect(() => {
         setSelected(new Set())
         loadEmails(1)
+        return () => { emailRequest.current++ }
     }, [selTo, keyword, contentFilter, onlyBlocked]) // eslint-disable-line react-hooks/exhaustive-deps
 
     const doScan = async () => {
