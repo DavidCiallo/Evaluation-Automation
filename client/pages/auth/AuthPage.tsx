@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { useNavigate } from "react-router-dom"
+import { useLocation, useNavigate } from "react-router-dom"
 import { Lock, Mail, Loader2 } from "lucide-react"
 
 import { Button } from "@/client/components/ui/button"
@@ -12,21 +12,33 @@ import { toast } from "@/client/methods/notify"
 
 export function AuthPage() {
   const navigate = useNavigate()
+  const { state } = useLocation()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [loading, setLoading] = useState(false)
 
   async function onLogin(e: React.FormEvent) {
     e.preventDefault()
+    if (loading) return
     setLoading(true)
-    const res = await authApi.login({ identify: { email, password } })
-    setLoading(false)
-    if (res.success && res.data?.token) {
+    try {
+      const res = await authApi.login({ identify: { email, password } })
+      if (!res.success || !res.data?.token) {
+        toast.error(res.message || "Login failed")
+        return
+      }
       setAuth(res.data.token)
       toast.success("Signed in")
-      navigate("/dashboard")
-    } else {
-      toast.error(res.message || "Login failed")
+      const from = state?.from
+      const returnPath = typeof from?.pathname === "string" && /^\/(?![/\\])/.test(from.pathname)
+      navigate(returnPath ? { pathname: from.pathname, search: from.search, hash: from.hash } : "/dashboard", {
+        replace: true,
+        state: returnPath ? from.state : undefined,
+      })
+    } catch {
+      toast.error("Login request failed. Please try again.")
+    } finally {
+      setLoading(false)
     }
   }
 
