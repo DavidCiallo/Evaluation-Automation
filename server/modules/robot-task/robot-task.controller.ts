@@ -25,6 +25,11 @@ async function dispatch(request: RobotTaskDispatchRequest) {
     return { task: toRobotTaskDTO(task, true) };
 }
 
+async function retry(request: RobotTaskPayloadRequest) {
+    const req = RobotTaskPayloadRequest.self(request);
+    return { task: toRobotTaskDTO(await svc.retry(req.id)) };
+}
+
 async function payload(request: RobotTaskPayloadRequest) {
     const req = RobotTaskPayloadRequest.self(request);
     const task = await svc.findOne(req.id);
@@ -54,5 +59,5 @@ async function callback(request: RobotTaskCallbackRequest) {
 
 export const robotTaskMount = {
     routes: robotTaskRoutes,
-    handlers: { list, dispatch, payload, callback },
+    handlers: { list, dispatch, retry, payload, callback },
 };

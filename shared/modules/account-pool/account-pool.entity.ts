@@ -159,6 +159,8 @@ export interface PoolAccountEntity {
     appointment_vouchers: PoolVoucher[];
     /** 签证审理进度 */
     visa_status?: VisaProgressStatus;
+    visago_status_pending?: string | null;
+    visago_appointment_pending?: string | null;
     visa_status_time?: number | null;
     visa_courier?: string;
     visa_tracking_no?: string;

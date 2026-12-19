@@ -17,7 +17,7 @@ import { effectiveCustomers } from "../../../shared/modules/order/plugins/standa
 import type { OrderCustomerInfo } from "../../../shared/modules/order/plugins/standard.manifest";
 import { buildSnapshot } from "../confirmation/confirmation.service";
 import { emailClient } from "../../lib/email-client";
-import { pushOrderProgress } from "../../lib/visago-client";
+import { flushVisagoProgress } from "../visago/visago-progress";
 import { appendRemark } from "../order/order.service";
 
 const repo: Repository<PoolAccountEntity> = Repository.instance("AccountPool");
@@ -295,7 +295,16 @@ export async function upsertAccount(
     if (patch.fv_numbers !== undefined) await repo.update({ id }, { fv_numbers: patch.fv_numbers });
     if (patch.tls_links !== undefined) await repo.update({ id }, { tls_links: patch.tls_links });
     if (patch.expected_place !== undefined) await repo.update({ id }, { expected_place: patch.expected_place });
-    if (patch.actual_place !== undefined) await repo.update({ id }, { actual_place: patch.actual_place });
+    const progressChanged = (patch.actual_place !== undefined && patch.actual_place !== row.actual_place)
+        || (patch.visa_status !== undefined && patch.visa_status !== (row.visa_status || "pending"));
+    const visagoOrder = progressChanged ? await orderRepo.findOne({ id: row.order_id }) : null;
+    if (patch.actual_place !== undefined) {
+        await repo.update({ id }, {
+            actual_place: patch.actual_place,
+            ...(visagoOrder?.external_id && patch.actual_place !== row.actual_place
+                ? { visago_appointment_pending: Date.now() + ":" + nanoid(8) } : {}),
+        });
+    }
     if (patch.vouchers !== undefined) await repo.update({ id }, { vouchers: patch.vouchers });
     if (patch.appointment_vouchers !== undefined) {
         await repo.update({ id }, { appointment_vouchers: patch.appointment_vouchers });
@@ -317,6 +326,7 @@ export async function upsertAccount(
                 visa_status: patch.visa_status,
                 visa_status_time: now,
                 visa_events: events,
+                ...(visagoOrder?.external_id ? { visago_status_pending: nanoid(12) } : {}),
             },
         );
     }
@@ -345,22 +355,10 @@ export async function upsertAccount(
                 }),
             )
             .catch(() => {});
-        try {
-            void orderRepo
-                .findOne({ id: row.order_id })
-                .then((order) => {
-                    const extId = String(order?.external_id || "").trim();
-                    if (!extId) return;
-                    return pushOrderProgress(extId, { actual_place: nextActual });
-                })
-                .catch((e) => {
-                    console.warn("[account-pool] pushOrderProgress(actual_place) failed:", e);
-                });
-        } catch (e) {
-            console.warn("[account-pool] pushOrderProgress(actual_place) failed:", e);
-        }
+
     }
 
+    if (visagoOrder?.external_id) void flushVisagoProgress();
     return next;
 }
 

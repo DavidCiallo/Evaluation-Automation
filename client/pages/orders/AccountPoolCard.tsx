@@ -7,11 +7,12 @@ import { Button } from "@/client/components/ui/button"
 import { Input } from "@/client/components/ui/input"
 import { AttachmentList } from "@/client/components/AttachmentList"
 import { CountryFlag, placeToIso } from "@/client/components/CountryFlag"
-import { accountPoolApi } from "@/client/api/instance"
+import { accountPoolApi, robotTaskApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
 import { stageBlockReason, stageNotStartedReason } from "@/client/pages/orders/StageBar"
 import type { PoolAccountDTO, PoolPlatform } from "../../../shared/modules/account-pool/account-pool.entity"
 import { POOL_PLATFORMS, PLATFORM_OUTPUT } from "../../../shared/modules/account-pool/account-pool.entity"
+import type { RobotTaskDTO } from "../../../shared/modules/robot-task/robot-task.entity"
 import type { OrderStageView } from "../../../shared/modules/order/stage"
 
 const COUNTRY_FLAGS: Array<[RegExp, string]> = [
@@ -78,6 +79,9 @@ export function AccountPoolCard({
         return "fv"
     })
     const [showArchived, setShowArchived] = useState(false)
+    const [robotTasks, setRobotTasks] = useState<Record<string, RobotTaskDTO>>({})
+    const [robotStatusUnavailable, setRobotStatusUnavailable] = useState(false)
+    const [robotRetrying, setRobotRetrying] = useState<string | null>(null)
 
     const customerName = (id: string) => customers.find((c) => c.id === id)?.name || id
     const needsFv = (a: PoolAccountDTO) => a.platforms.some((p) => PLATFORM_OUTPUT[p] === "fv_number")
@@ -100,6 +104,52 @@ export function AccountPoolCard({
         if (orderId) load(accounts.length > 0)
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [orderId, orderVersion])
+
+    useEffect(() => {
+        if (!orderId) return
+        let cancelled = false
+        let pending = false
+        setRobotTasks({})
+        const refresh = async () => {
+            if (pending) return
+            pending = true
+            try {
+                const res: any = await robotTaskApi.list({ order_id: orderId, auth })
+                if (cancelled) return
+                if (res?.success === false) throw new Error(res.message)
+                const latest: Record<string, RobotTaskDTO> = {}
+                for (const task of (res?.data?.list || []) as RobotTaskDTO[]) {
+                    if (!latest[task.account_id]) latest[task.account_id] = task
+                }
+                setRobotTasks(latest)
+                setRobotStatusUnavailable(false)
+            } catch {
+                if (!cancelled) setRobotStatusUnavailable(true)
+            } finally {
+                pending = false
+            }
+        }
+        void refresh()
+        const timer = setInterval(() => void refresh(), 8000)
+        return () => { cancelled = true; clearInterval(timer) }
+    }, [auth, orderId])
+
+    const retryRobotTask = async (task: RobotTaskDTO) => {
+        if (!window.confirm("请确认机器人已经停止上一轮注册或填表，然后再重试。")) return
+        setRobotRetrying(task.id)
+        try {
+            const res: any = await robotTaskApi.retry({ id: task.id, auth })
+            if (res?.success === false) throw new Error(res.message)
+            const next = res?.data?.task as RobotTaskDTO | undefined
+            if (!next) throw new Error("未收到新任务编号")
+            setRobotTasks((tasks) => ({ ...tasks, [next.account_id]: next }))
+            toast.success("已创建新任务，等待机器人领取")
+        } catch (error: any) {
+            toast.error(error?.message || "机器人任务重试失败")
+        } finally {
+            setRobotRetrying(null)
+        }
+    }
 
     const run = async (fn: () => Promise<any>, okMsg?: string) => {
         setBusy(true)
@@ -589,6 +639,18 @@ export function AccountPoolCard({
                         </div>
 
                         {a.error && <p className="text-destructive text-xs">{a.error}</p>}
+                        {robotStatusUnavailable && a.task_id && <p className="text-muted-foreground text-xs">暂时无法读取机器人状态</p>}
+                        {robotTasks[a.id] && (
+                            <div className="flex flex-wrap items-center gap-2 rounded border px-2 py-1 text-xs">
+                                <span>机器人任务 · {robotTasks[a.id].status === "dispatched" ? "等待机器人回调" : robotTasks[a.id].status_label}</span>
+                                {robotTasks[a.id].error && <span className="text-destructive">{robotTasks[a.id].error}</span>}
+                                {robotTasks[a.id].status === "failed" && !a.archived && (
+                                    <Button size="sm" variant="outline" disabled={robotRetrying !== null} onClick={() => void retryRobotTask(robotTasks[a.id])}>
+                                        重试机器人任务
+                                    </Button>
+                                )}
+                            </div>
+                        )}
 
                         <AttachmentList
                             value={a.vouchers || []}

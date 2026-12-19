@@ -1,7 +1,7 @@
 import { nanoid } from "nanoid";
 import Repository from "../../lib/repository";
 import { emailClient, type EmailDetail, type EmailListItem } from "../../lib/email-client";
-import { pushOrderProgress } from "../../lib/visago-client";
+import { flushVisagoProgress } from "../visago/visago-progress";
 import { isLlmConfigured, llmChat, extractJson } from "../../lib/llm";
 import { getIntegration, onIntegrationChanged } from "../../lib/integration-settings";
 import { extractEmailAddress } from "../email/email.service";
@@ -376,6 +376,7 @@ export async function applyVisaStatusUpdate(
         email_subject?: string | null;
         courier?: string;
         tracking_no?: string;
+        syncToVisago?: boolean;
         matched_by?: "rule" | "llm" | "manual";
     },
 ): Promise<{ updated: boolean; reason?: string }> {
@@ -409,6 +410,8 @@ export async function applyVisaStatusUpdate(
         visa_events: events,
         version: (acct.version || 1) + 1,
     };
+    const order = update.syncToVisago === false ? null : await orderRepo.findOne({ id: acct.order_id });
+    if (order?.external_id) patch.visago_status_pending = nanoid(12);
     if (update.courier) patch.visa_courier = update.courier;
     if (update.tracking_no) patch.visa_tracking_no = update.tracking_no;
 
@@ -421,20 +424,7 @@ export async function applyVisaStatusUpdate(
         "auto",
     ).catch(() => {});
 
-    try {
-        void orderRepo
-            .findOne({ id: acct.order_id })
-            .then((order) => {
-                const extId = String(order?.external_id || "").trim();
-                if (!extId) return;
-                return pushOrderProgress(extId, { visa_status: update.status });
-            })
-            .catch((e) => {
-                console.warn("[visa-status] pushOrderProgress(visa_status) failed:", e);
-            });
-    } catch (e) {
-        console.warn("[visa-status] pushOrderProgress(visa_status) failed:", e);
-    }
+    if (patch.visago_status_pending) void flushVisagoProgress();
 
     return { updated: true };
 }
@@ -476,6 +466,7 @@ export async function autoCompleteSubmittedAccounts(hours = 48): Promise<{
             !a.archived &&
             !a.delete_time &&
             a.visa_status !== "completed" &&
+            visaProgressRank(a.visa_status) >= visaProgressRank("transferred_to_embassy") &&
             (visagoOrderIds.has(a.order_id) || (Array.isArray(a.platforms) && a.platforms.includes("vfs"))),
     );
 
