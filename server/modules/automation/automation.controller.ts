@@ -9,6 +9,13 @@ async function events(req: any) {
     });
 }
 
+async function eventStatus(req: any) {
+    if (!req?.id) throw new Error("缺少事件 ID");
+    const event = await svc.getEvent(String(req.id));
+    if (!event) throw new Error("事件不存在");
+    return { event };
+}
+
 async function emit(req: any) {
     if (!req?.type) throw "type is required";
     const res = await svc.emitEvent({
@@ -82,6 +89,7 @@ export const automationMount = {
     routes: automationRoutes,
     handlers: {
         events,
+        eventStatus,
         emit,
         retry,
         retryFailed,

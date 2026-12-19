@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/client/components/ui/card";
 import { Button } from "@/client/components/ui/button";
@@ -86,32 +86,35 @@ export function AutomationPage() {
     const [selectedAction, setSelectedAction] = useState<PipelineActionType>("ai_email_order_update");
     const [actionParam, setActionParam] = useState("");
 
-    const loadEvents = async (nextStatus = statusFilter, nextType = typeFilter) => {
+    const eventRequest = useRef(0);
+    const eventFilters = useRef({ statusFilter, typeFilter });
+    eventFilters.current = { statusFilter, typeFilter };
+
+    const loadEvents = async (silent = false) => {
+        const request = ++eventRequest.current;
+        const filters = eventFilters.current;
         try {
-            const params: Record<string, any> = { limit: 80 };
-            if (nextStatus) params.status = nextStatus;
-            if (nextType) params.type = nextType;
-            const eRes = await autoPost<{ list: AutomationEventEntity[] }>("/events", params);
-            setEvents(eRes.list || []);
-        } catch (e: any) {
-            toast.error(`加载事件流失败: ${e?.message || ""}`);
+            const eRes = await autoPost<{ list: AutomationEventEntity[] }>("/events", {
+                limit: 80,
+                status: filters.statusFilter || undefined,
+                type: filters.typeFilter || undefined,
+            });
+            if (request === eventRequest.current) setEvents(eRes.list || []);
+        } catch {
+            if (!silent && request === eventRequest.current) toast.error("加载事件流失败");
         }
     };
 
-    const loadAll = async (nextStatus = statusFilter, nextType = typeFilter) => {
+    const loadAll = async () => {
         setLoading(true);
         try {
-            const params: Record<string, any> = { limit: 80 };
-            if (nextStatus) params.status = nextStatus;
-            if (nextType) params.type = nextType;
-            const [pRes, eRes] = await Promise.all([
+            const [result] = await Promise.all([
                 autoPost<{ list: AutomationPipelineEntity[] }>("/pipelines"),
-                autoPost<{ list: AutomationEventEntity[] }>("/events", params),
+                loadEvents(),
             ]);
-            setPipelines(pRes.list || []);
-            setEvents(eRes.list || []);
-        } catch (e: any) {
-            toast.error(`加载自动化数据失败: ${e?.message || ""}`);
+            setPipelines(result.list || []);
+        } catch {
+            toast.error("加载自动化规则失败");
         } finally {
             setLoading(false);
         }
@@ -123,9 +126,14 @@ export function AutomationPage() {
     }, []);
 
     useEffect(() => {
-        void loadEvents(statusFilter, typeFilter);
+        void loadEvents();
+        const timer = tab === "events" ? setInterval(() => void loadEvents(true), 5000) : null;
+        return () => {
+            eventRequest.current++;
+            if (timer) clearInterval(timer);
+        };
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [statusFilter, typeFilter]);
+    }, [tab, statusFilter, typeFilter]);
 
     const openNew = () => {
         setEditId(undefined);
@@ -205,7 +213,7 @@ export function AutomationPage() {
         try {
             await autoPost("/retry", { id });
             toast.success("已重新入队执行");
-            setTimeout(() => void loadEvents(), 800);
+            await loadEvents();
         } catch (e: any) {
             toast.error(e?.message || "重试失败");
         }
@@ -214,34 +222,21 @@ export function AutomationPage() {
     const failedEvents = events.filter((ev) => ev.status === "failed");
 
     const batchRetryFailed = async () => {
-        if (batchRetrying) return;
+        if (batchRetrying || !failedEvents.length) return;
         setBatchRetrying(true);
         try {
-            try {
-                const res = await autoPost<{ retried?: number; count?: number }>("/retry-failed", { limit: 50 });
-                const count = res?.retried ?? res?.count ?? failedEvents.length;
-                toast.success(`已批量重试 ${count} 条失败事件`);
-            } catch {
-                // Fallback: loop single /retry on visible failed events
-                const targets = failedEvents;
-                if (targets.length === 0) {
-                    toast.info("当前视图没有可重试的失败事件");
-                    return;
+            let ok = 0;
+            for (const event of failedEvents) {
+                try {
+                    const result = await autoPost<{ ok: boolean }>("/retry", { id: event.id });
+                    if (result?.ok) ok++;
+                } catch {
+                    // Keep retrying the other selected events.
                 }
-                let ok = 0;
-                for (const ev of targets) {
-                    try {
-                        await autoPost("/retry", { id: ev.id });
-                        ok += 1;
-                    } catch {
-                        // continue remaining
-                    }
-                }
-                toast.success(`已批量重试 ${ok} / ${targets.length} 条失败事件`);
             }
-            setTimeout(() => void loadEvents(), 1000);
-        } catch (e: any) {
-            toast.error(`批量重试失败: ${e?.message || ""}`);
+            if (ok === failedEvents.length) toast.success("已重试 " + ok + " 条失败事件");
+            else toast.error("已重试 " + ok + " / " + failedEvents.length + " 条失败事件");
+            await loadEvents();
         } finally {
             setBatchRetrying(false);
         }
@@ -253,14 +248,15 @@ export function AutomationPage() {
         try {
             const now = Date.now();
             await autoPost("/emit", {
-                type: "timer.tick",
+                type: "sla.scan_requested",
                 source: "manual-ui",
                 payload: { ts: now },
                 dedupe_key: `manual_sla_${now}`,
             });
             toast.success("已触发 SLA 雷达扫描，正在刷新事件流…");
+            setStatusFilter("");
+            setTypeFilter("sla.scan_requested");
             setTab("events");
-            setTimeout(() => void loadEvents(), 1200);
         } catch (e: any) {
             toast.error(`SLA 雷达扫描触发失败: ${e?.message || ""}`);
         } finally {
@@ -274,15 +270,17 @@ export function AutomationPage() {
         try {
             const now = Date.now();
             await autoPost("/emit", {
-                type: pl.trigger_event,
+                type: "automation.pipeline_test",
                 source: "manual-test",
-                payload: { test: true, ts: now },
+                payload: { pipeline_id: pl.id, ts: now },
                 dedupe_key: `pipeline_test:${pl.id}:${now}`,
             });
-            toast.success(`已发送「${pl.name}」测试事件 (${pl.trigger_event})`);
-            setTimeout(() => void loadEvents(), 1200);
+            toast.success("已请求「" + pl.name + "」动作预览");
+            setStatusFilter("");
+            setTypeFilter("automation.pipeline_test");
+            setTab("events");
         } catch (e: any) {
-            toast.error(`测试触发失败: ${e?.message || ""}`);
+            toast.error(`预览动作失败: ${e?.message || ""}`);
         } finally {
             setTestingPipelineId(null);
         }
@@ -297,7 +295,7 @@ export function AutomationPage() {
             });
             toast.success("已发送测试事件，请切换到「事件流日志」查看执行结果");
             setTab("events");
-            setTimeout(() => void loadEvents(), 1200);
+            await loadEvents();
         } catch (e: any) {
             toast.error(e?.message || "触发失败");
         }
@@ -428,7 +426,7 @@ export function AutomationPage() {
                                         size="sm"
                                         variant="outline"
                                         className="h-7 px-2 text-xs"
-                                        disabled={testingPipelineId === pl.id}
+                                        disabled={!pl.enabled || Boolean(testingPipelineId)}
                                         onClick={() => void testTriggerPipeline(pl)}
                                     >
                                         {testingPipelineId === pl.id ? (
@@ -436,7 +434,7 @@ export function AutomationPage() {
                                         ) : (
                                             <Play className="mr-1 size-3" />
                                         )}
-                                        测试触发
+                                        预览动作
                                     </Button>
                                     <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => openEdit(pl)}>
                                         <Edit3 className="mr-1 size-3" /> 编辑
@@ -516,6 +514,11 @@ export function AutomationPage() {
                         </Card>
                     ) : (
                         events.map((ev) => {
+                            const hasSuccessfulAction = ev.actions_taken?.some((action) => action.status === "ok");
+                            const statusLabel = ev.status === "pending" && ev.error ? "等待重试"
+                                : ev.status === "done" && ev.type === "automation.pipeline_test" ? "预览完成"
+                                : ev.status === "done" && !hasSuccessfulAction ? (ev.actions_taken?.length ? "已跳过" : "未匹配规则")
+                                : STATUS_BADGE[ev.status]?.label || "待处理";
                             const st = STATUS_BADGE[ev.status] || STATUS_BADGE.pending;
                             const isSlaAlert = ev.type === "order.sla_alert";
                             const daysLeft = ev.payload?.days_left;
@@ -528,7 +531,7 @@ export function AutomationPage() {
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className={`rounded-full px-2 py-0.5 font-medium ${st.cls}`}>
-                                                    {st.label}
+                                                    {statusLabel}
                                                 </span>
                                                 <code className="bg-muted rounded px-1.5 py-0.5 font-semibold">
                                                     {ev.type}
@@ -547,6 +550,7 @@ export function AutomationPage() {
                                             <div className="flex items-center gap-2">
                                                 <span className="text-muted-foreground">
                                                     {new Date(ev.create_time).toLocaleString("zh-CN")}
+                                                    {ev.attempts > 0 && <span className="ml-2">尝试 {ev.attempts}/{ev.max_attempts || 3}</span>}
                                                 </span>
                                                 {ev.status === "failed" && (
                                                     <Button

@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { ORDER_STAGE_LABEL, type OrderStageId } from "@/shared/modules/order/stage"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import { Link } from "react-router-dom"
 import {
     Activity,
@@ -55,11 +56,7 @@ type Anomaly = {
 type OpsVisaAlert = {
     order_id: string
     order_name?: string
-    alert?: string
-    message?: string
-    reason?: string
-    alert_text?: string
-    updated_at?: number
+    visa_alert: string
 }
 
 type OpsUrgentAppointment = {
@@ -74,8 +71,7 @@ type OpsStalledOrder = {
     order_id: string
     order_name?: string
     dwell_hours: number
-    stage?: string
-    status?: string
+    stage_id: OrderStageId
 }
 
 type OpsDigest = {
@@ -84,13 +80,17 @@ type OpsDigest = {
     stalled_orders?: OpsStalledOrder[]
     done_events_24h?: number
     failed_events_24h?: number
+    mail_bridge_error?: string | null
+    pending_events?: number
+    processing_events?: number
+    oldest_pending_at?: number | null
     active_pipelines?: number
     bottleneck_counts?: Record<string, number>
 }
 
 const BOTTLENECK_STAGES: Array<{ label: string; keys: string[] }> = [
-    { label: "待填表", keys: ["待填表", "pending_form", "waiting_form", "wait_form", "form_pending", "form"] },
-    { label: "待回签", keys: ["待回签", "pending_sign", "waiting_sign", "wait_sign", "sign_pending", "sign"] },
+    { label: "待填表", keys: ["form_collection", "待填表", "pending_form", "waiting_form", "wait_form", "form_pending", "form"] },
+    { label: "待回签", keys: ["info_confirmation", "待回签", "pending_sign", "waiting_sign", "wait_sign", "sign_pending", "sign"] },
     { label: "待约号", keys: ["待约号", "pending_appointment", "waiting_appointment", "wait_appointment", "appointment_pending", "appointment", "booking"] },
     { label: "待齐材料", keys: ["待齐材料", "pending_materials", "waiting_materials", "wait_materials", "materials_pending", "materials", "docs"] },
 ]
@@ -139,17 +139,22 @@ export function DashboardPage() {
     const [loading, setLoading] = useState(true)
     const [opsDigest, setOpsDigest] = useState<OpsDigest | null>(null)
     const [opsLoading, setOpsLoading] = useState(true)
+    const [opsError, setOpsError] = useState(false)
     const [scanningSla, setScanningSla] = useState(false)
-    const scanTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+    const [scanEventId, setScanEventId] = useState<string | null>(null)
+    const [scanState, setScanState] = useState<"pending" | "processing" | "unavailable">("pending")
 
     const maxTrend = useMemo(() => Math.max(1, ...trend.map((p) => p.value)), [trend])
 
     const loadOpsDigest = useCallback(async () => {
         setOpsLoading(true)
+        setOpsError(false)
         try {
             const data = await autoPost<OpsDigest>("/ops-digest")
-            setOpsDigest(data || null)
+            if (!data) throw new Error("运营数据未返回")
+            setOpsDigest(data)
         } catch (err) {
+            setOpsError(true)
             console.error("[Dashboard] ops-digest error:", err)
         } finally {
             setOpsLoading(false)
@@ -158,31 +163,53 @@ export function DashboardPage() {
 
     useEffect(() => {
         void loadOpsDigest()
-        return () => {
-            if (scanTimerRef.current) clearTimeout(scanTimerRef.current)
-        }
     }, [auth, loadOpsDigest])
+
+    useEffect(() => {
+        if (!scanEventId) return
+        let cancelled = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const poll = async () => {
+            try {
+                const { event } = await autoPost<{
+                    event: { status: "pending" | "processing" | "done" | "failed"; error?: string }
+                }>("/event-status", { id: scanEventId })
+                if (cancelled) return
+                if (event.status === "done" || event.status === "failed") {
+                    setScanEventId(null)
+                    setScanningSla(false)
+                    if (event.status === "done") toast.success("SLA 巡检已完成")
+                    else toast.error(event.error || "SLA 巡检失败")
+                    void loadOpsDigest()
+                    return
+                }
+                setScanState(event.status)
+            } catch {
+                if (!cancelled) setScanState("unavailable")
+            }
+            if (!cancelled) timer = setTimeout(poll, 3000)
+        }
+        void poll()
+        return () => { cancelled = true; clearTimeout(timer) }
+    }, [scanEventId, loadOpsDigest])
 
     const handleRunScan = async () => {
         if (scanningSla) return
         setScanningSla(true)
+        setScanState("pending")
         try {
             const now = Date.now()
-            await autoPost("/emit", {
-                type: "timer.tick",
+            const { event } = await autoPost<{ event: { id: string } }>("/emit", {
+                type: "sla.scan_requested",
                 source: "dashboard-ui",
                 payload: { ts: now },
-                dedupe_key: `dashboard_sla_${now}`,
+                dedupe_key: "dashboard_sla_" + now,
             })
-            toast.success("已触发 SLA 巡检，稍后自动刷新")
-            if (scanTimerRef.current) clearTimeout(scanTimerRef.current)
-            scanTimerRef.current = setTimeout(() => {
-                void loadOpsDigest()
-            }, 1200)
+            if (!event?.id) throw new Error("未收到巡检任务编号")
+            setScanEventId(event.id)
         } catch (err: any) {
-            toast.error(`触发巡检失败: ${err?.message || "请稍后重试"}`)
-        } finally {
             setScanningSla(false)
+            toast.error(err?.message || "触发巡检失败")
         }
     }
 
@@ -190,9 +217,9 @@ export function DashboardPage() {
     const urgentAppointments = opsDigest?.urgent_appointments ?? []
     const stalledOrders = opsDigest?.stalled_orders ?? []
     const urgentTotal = urgentAppointments.length + visaAlerts.length
-    const doneEvents24h = opsDigest?.done_events_24h ?? 0
+    const doneEvents24h = opsError ? "—" : opsDigest?.done_events_24h ?? 0
     const failedEvents24h = opsDigest?.failed_events_24h ?? 0
-    const activePipelines = opsDigest?.active_pipelines ?? 0
+    const activePipelines = opsError ? "—" : opsDigest?.active_pipelines ?? 0
 
     useEffect(() => {
         let cancelled = false
@@ -277,7 +304,7 @@ export function DashboardPage() {
                                 ) : (
                                     <Radar className="size-3.5" />
                                 )}
-                                立即巡检
+                                {!scanningSla ? "立即巡检" : scanState === "processing" ? "巡检执行中" : scanState === "unavailable" ? "正在重连" : "巡检排队中"}
                             </Button>
                         </div>
                         <CardDescription>使馆预警、临期递签与滞留订单实时雷达</CardDescription>
@@ -289,10 +316,15 @@ export function DashboardPage() {
                                 <Skeleton className="h-11 w-full" />
                                 <Skeleton className="h-11 w-full" />
                             </>
-                        ) : visaAlerts.length > 0 || urgentAppointments.length > 0 ? (
+                        ) : opsError ? (
+                            <div className="flex items-center justify-between gap-2 rounded-md border p-3 text-sm">
+                                <span>运营数据加载失败</span>
+                                <Button size="sm" variant="outline" onClick={() => void loadOpsDigest()}>重试</Button>
+                            </div>
+                        ) : visaAlerts.length > 0 || urgentAppointments.length > 0 || stalledOrders.length > 0 ? (
                             <>
                                 {visaAlerts.map((item, idx) => {
-                                    const alertText = item.alert || item.message || item.reason || item.alert_text || ""
+                                    const alertText = item.visa_alert
                                     return (
                                         <Link
                                             key={`va-${item.order_id}-${idx}`}
@@ -339,9 +371,7 @@ export function DashboardPage() {
                                         </Link>
                                     )
                                 })}
-                            </>
-                        ) : stalledOrders.length > 0 ? (
-                            stalledOrders.slice(0, 6).map((item, idx) => (
+                                {stalledOrders.slice(0, 6).map((item, idx) => (
                                 <Link
                                     key={`st-${item.order_id}-${idx}`}
                                     to={`/orders/${item.order_id}`}
@@ -352,15 +382,16 @@ export function DashboardPage() {
                                     </span>
                                     <div className="min-w-0 flex-1">
                                         <p className="truncate font-medium">{item.order_name || item.order_id}</p>
-                                        {(item.stage || item.status) && (
+                                        {item.stage_id && (
                                             <p className="text-muted-foreground truncate text-xs">
-                                                {item.stage || item.status}
+                                                {ORDER_STAGE_LABEL[item.stage_id] || item.stage_id}
                                             </p>
                                         )}
                                     </div>
                                     <ArrowUpRight className="text-muted-foreground size-4 shrink-0" />
                                 </Link>
-                            ))
+                            ))}
+                            </>
                         ) : (
                             <div className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-emerald-200/70 bg-emerald-50/40 py-8 text-center dark:border-emerald-900/50 dark:bg-emerald-950/20">
                                 <CheckCircle2 className="size-6 text-emerald-600 dark:text-emerald-400" />
@@ -389,6 +420,18 @@ export function DashboardPage() {
                         <CardDescription>事件总线运行态与订单阶段瓶颈快览</CardDescription>
                     </CardHeader>
                     <CardContent className="space-y-4">
+                        {opsDigest && !opsError && (
+                            <Link to="/automation" className="text-muted-foreground hover:text-foreground flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                                <span>排队 {opsDigest.pending_events ?? 0}</span>
+                                <span>执行中 {opsDigest.processing_events ?? 0}</span>
+                                {opsDigest.oldest_pending_at && (
+                                    <span>最早入队 {new Date(opsDigest.oldest_pending_at).toLocaleString("zh-CN", { hour12: false })}</span>
+                                )}
+                            </Link>
+                        )}
+                        {opsDigest?.mail_bridge_error && (
+                            <p className="rounded-md border border-amber-300 px-3 py-2 text-sm">{opsDigest.mail_bridge_error}</p>
+                        )}
                         <div className="grid grid-cols-3 gap-3">
                             <div className="rounded-md border p-3">
                                 <p className="text-muted-foreground text-xs">24h 已处理事件</p>
@@ -424,7 +467,7 @@ export function DashboardPage() {
                                                 : "mt-1 text-2xl font-semibold"
                                         }
                                     >
-                                        {failedEvents24h}
+                                        {opsError ? "—" : failedEvents24h}
                                     </p>
                                 )}
                             </div>
@@ -452,7 +495,7 @@ export function DashboardPage() {
                                             {opsLoading && !opsDigest ? (
                                                 <Skeleton className="h-6 w-8" />
                                             ) : (
-                                                <span className="text-lg font-semibold leading-tight">{count}</span>
+                                                <span className="text-lg font-semibold leading-tight">{opsError ? "—" : count}</span>
                                             )}
                                             <span className="text-muted-foreground mt-0.5 text-xs">{stage.label}</span>
                                         </Link>

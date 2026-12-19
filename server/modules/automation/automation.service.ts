@@ -11,9 +11,10 @@ import type {
     PipelineActionStep,
 } from "../../../shared/modules/automation/automation.entity";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
-import type { PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
+import type { PoolAccountEntity, PoolPlatform } from "../../../shared/modules/account-pool/account-pool.entity";
 import { STANDARD_PLUGIN_ID, effectiveCustomers, type StandardPluginData } from "../../../shared/modules/order/plugins/standard.manifest";
 
+const mailCursorRepo: Repository<{ id: string; value: string }> = Repository.instance("SyncSeq");
 const eventRepo: Repository<AutomationEventEntity> = Repository.instance("AutomationEvent");
 const pipelineRepo: Repository<AutomationPipelineEntity> = Repository.instance("AutomationPipeline");
 const orderRepo: Repository<OrderEntity> = Repository.instance("Order");
@@ -228,11 +229,16 @@ export async function listEvents(filter?: { status?: AutomationEventStatus; type
     return { list: all, total: all.length };
 }
 
+export async function getEvent(id: string): Promise<AutomationEventEntity | null> {
+    return eventRepo.findOne({ id });
+}
+
 export async function retryEvent(id: string): Promise<{ ok: boolean }> {
     const ev = await eventRepo.findOne({ id });
     if (!ev) throw "event not found";
-    await eventRepo.update({ id }, { status: "pending", error: null, attempts: 0, update_time: Date.now() });
-    return { ok: true };
+    if (ev.status !== "failed") return { ok: false };
+    const ok = await eventRepo.update({ id, status: "failed" }, { status: "pending", error: null, attempts: 0, update_time: Date.now() });
+    return { ok };
 }
 
 export async function retryFailedEvents(opts?: {
@@ -248,11 +254,11 @@ export async function retryFailedEvents(opts?: {
     const now = Date.now();
     const ids: string[] = [];
     for (const ev of failedList) {
-        await eventRepo.update(
-            { id: ev.id },
+        const ok = await eventRepo.update(
+            { id: ev.id, status: "failed" },
             { status: "pending", attempts: 0, error: null, update_time: now },
         );
-        ids.push(ev.id);
+        if (ok) ids.push(ev.id);
     }
     return { retried: ids.length, ids };
 }
@@ -358,6 +364,10 @@ export interface OpsDigestResult {
     }>;
     done_events_24h: number;
     failed_events_24h: number;
+    mail_bridge_error: string | null;
+    pending_events: number;
+    processing_events: number;
+    oldest_pending_at: number | null;
     active_pipelines: number;
     generated_at: number;
 }
@@ -379,17 +389,20 @@ function extractVisaAlertText(alert: PoolAccountEntity["visa_alert"] | string): 
 export async function getOpsDigest(): Promise<OpsDigestResult> {
     const now = Date.now();
     const cutoff24h = now - 86_400_000;
-    const today = new Date(now).toISOString().slice(0, 10);
+    const today = new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
     const todayStartMs = Date.parse(`${today}T00:00:00Z`);
 
-    const [{ evaluateOrderStagesBatch }, rawOrders, rawAccounts, doneEvents, failedEvents, enabledPipelines] =
+    const [{ evaluateOrderStagesBatch }, rawOrders, rawAccounts, doneEvents, failedEvents, enabledPipelines, pending_events, processing_events, oldest] =
         await Promise.all([
             import("../order/stage.service"),
             orderRepo.find({}, { limit: 1000 }),
             accountPoolRepo.find({}, { limit: 2000 }),
-            eventRepo.find({ status: "done" }, { limit: 1000 }),
-            eventRepo.find({ status: "failed" }, { limit: 1000 }),
-            pipelineRepo.find({ enabled: true }, { limit: 200 }),
+            eventRepo.count({ status: "done" }, cutoff24h),
+            eventRepo.count({ status: "failed" }, cutoff24h),
+            pipelineRepo.count({ enabled: true }),
+            eventRepo.count({ status: "pending" }),
+            eventRepo.count({ status: "processing" }),
+            eventRepo.find({ status: "pending" }, { oldestFirst: true, limit: 1 }),
         ]);
 
     const activeOrders = rawOrders.filter((o) => !o.cancelled_at && !o.delete_time);
@@ -510,18 +523,19 @@ export async function getOpsDigest(): Promise<OpsDigestResult> {
     stalled_orders.sort((a, b) => b.dwell_hours - a.dwell_hours);
     rawVisaAlerts.sort((a, b) => b.alert_time - a.alert_time);
 
-    const done_events_24h = doneEvents.filter((ev) => (ev.create_time || 0) >= cutoff24h).length;
-    const failed_events_24h = failedEvents.filter((ev) => (ev.create_time || 0) >= cutoff24h).length;
-
-    return {
+     return {
         active_orders: activeCount,
         bottleneck_counts,
         urgent_appointments: urgent_appointments.slice(0, 15),
         visa_alerts: rawVisaAlerts.slice(0, 15).map(({ alert_time: _t, ...rest }) => rest),
         stalled_orders: stalled_orders.slice(0, 15),
-        done_events_24h,
-        failed_events_24h,
-        active_pipelines: enabledPipelines.length,
+        done_events_24h: doneEvents,
+        failed_events_24h: failedEvents,
+        mail_bridge_error: emailPollingError,
+        pending_events,
+        processing_events,
+        oldest_pending_at: oldest[0]?.create_time ?? null,
+        active_pipelines: enabledPipelines,
         generated_at: now,
     };
 }
@@ -632,7 +646,9 @@ async function runActionStep(
                     status: "ok",
                     detail: result?.pushed_to_visago
                         ? `已打包 ${result.file_count || 0} 份材料并推送至 VisaGo`
-                        : `已打包 ${result?.file_count || 0} 份材料为 ZIP`,
+                        : result?.delivery_status === "pending"
+                            ? "材料包已生成，等待 VisaGo 接收，系统将自动重试"
+                            : `已打包 ${result?.file_count || 0} 份材料为 ZIP`,
                 };
             }
 
@@ -673,7 +689,7 @@ async function runActionStep(
                 let namailMod: typeof import("../../lib/namail-client") | null = null;
                 if (isNamail) {
                     namailMod = await import("../../lib/namail-client");
-                    const detail = await namailMod.namailClient.getMailDetail(namailAccount, namailMailId).catch(() => null);
+                    const detail = await namailMod.namailClient.getMailDetail(namailAccount, namailMailId);
                     atts = Array.isArray(detail?.attachments) ? detail!.attachments : [];
                 } else {
                     const detail = await emailClient.getEmailDetail(emailId);
@@ -733,36 +749,35 @@ async function runActionStep(
                         const targetParts = targetName.split(" ").filter(Boolean);
                         const targetReversed = targetParts.length >= 2 ? [...targetParts].reverse().join(" ") : targetName;
 
-                        let hitOrder: OrderEntity | null = null;
-                        let hitCustomerId = "";
-                        let matchedBy = "";
-
-                        for (const o of activeOrders) {
-                            const std = (o.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-                            const forms = std.forms || [];
-                            for (const f of forms) {
-                                const fields = f.extraction?.fields || {};
-                                const fp = String(fields.passport_no || "").replace(/\s+/g, "").toUpperCase();
-                                if (targetPassport && fp && fp === targetPassport) {
-                                    hitOrder = o;
-                                    hitCustomerId = f.customer_id;
-                                    matchedBy = `护照号 ${targetPassport}`;
-                                    break;
+                        const recipients = String(ev.payload?.to || "").toLowerCase().match(/[\w.+%-]+@[\w.-]+/g) || [];
+                        const candidates = activeOrders.flatMap((order) => {
+                            const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                            return (std.forms || []).flatMap((form) => {
+                                const fields = form.extraction?.fields || {};
+                                const passport = String(fields.passport_no || "").replace(/\s+/g, "").toUpperCase();
+                                const name = normName([fields.surname_pinyin, fields.givenname_pinyin].filter(Boolean).join(" "));
+                                if (passport && targetPassport) {
+                                    return passport === targetPassport ? [{ order, customerId: form.customer_id, exact: true }] : [];
                                 }
-                                const sn = normName(String(fields.surname_pinyin || ""));
-                                const gn = normName(String(fields.givenname_pinyin || ""));
-                                const full1 = [gn, sn].filter(Boolean).join(" ");
-                                const full2 = [sn, gn].filter(Boolean).join(" ");
-                                if (targetName && ((full1 && (full1 === targetName || full1 === targetReversed)) || (full2 && (full2 === targetName || full2 === targetReversed)))) {
-                                    hitOrder = o;
-                                    hitCustomerId = f.customer_id;
-                                    matchedBy = `姓名拼音 ${app.name}`;
-                                    break;
-                                }
-                            }
-                            if (hitOrder) break;
+                                return name && (name === targetName || name === targetReversed)
+                                    ? [{ order, customerId: form.customer_id, exact: false }] : [];
+                            });
+                        });
+                        let eligible = candidates.filter((candidate) => candidate.exact);
+                        if (!eligible.length && recipients.length) {
+                            const accounts = await accountPoolRepo.find({ order_id: { $in: [...new Set(candidates.map((x) => x.order.id))] } });
+                            eligible = candidates.filter((candidate) => accounts.some((account) =>
+                                !account.archived && account.order_id === candidate.order.id
+                                && recipients.some((address) => address === String(account.email || "").toLowerCase())
+                                && (account.customer_ids || []).includes(candidate.customerId),
+                            ));
                         }
-
+                        const unique = [...new Map(eligible.map((candidate) =>
+                            [candidate.order.id + ":" + candidate.customerId, candidate],
+                        )).values()];
+                        if (unique.length !== 1) continue;
+                        const [{ order: hitOrder, customerId: hitCustomerId, exact }] = unique;
+                        const matchedBy = exact ? "护照号" : "邮箱及姓名拼音";
                         if (!hitOrder) {
                             matchedLogs.push(`${app.name}(${targetPassport}) 未匹配到在办订单`);
                             continue;
@@ -875,196 +890,20 @@ async function runActionStep(
                 const subject = String(ev.payload?.subject || "");
                 let snippet = String(ev.payload?.text || ev.payload?.snippet || "").trim();
 
-                // 0ms 快通道：[NSVisa] / 中文「预约信 / 预约成功」跨国预约自动归单（支持中文名/拼音匹配、自动新增国家轨道与回填递签时间城市）
-                if (/\[?nsvisa\]?|预约信|预约成功/i.test(subject)) {
-                    const CITY_RULES: Array<[RegExp, string]> = [
-                        [/\bLondon\b|伦敦/i, "伦敦"],
-                        [/\bManchester\b|曼彻斯特|曼城/i, "曼彻斯特"],
-                        [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
-                        [/\bBeijing\b|北京/i, "北京"],
-                        [/\bShanghai\b|上海/i, "上海"],
-                        [/\bGuangzhou\b|广州/i, "广州"],
-                        [/\bShenzhen\b|深圳/i, "深圳"],
-                        [/\bChengdu\b|成都/i, "成都"],
-                        [/\bChongqing\b|重庆/i, "重庆"],
-                        [/\bChangsha\b|长沙/i, "长沙"],
-                        [/\bWuhan\b|武汉/i, "武汉"],
-                        [/\bFuzhou\b|福州/i, "福州"],
-                        [/\bJinan\b|济南/i, "济南"],
-                        [/\bShenyang\b|沈阳/i, "沈阳"],
-                        [/\bHangzhou\b|杭州/i, "杭州"],
-                        [/\bNanjing\b|南京/i, "南京"],
-                    ];
-                    const COUNTRY_RULES: Array<[RegExp, string, string]> = [
-                        [/葡萄牙签?|Portugal/i, "葡萄牙", "vfs"],
-                        [/意大利签?|Italy/i, "意大利", "vfs"],
-                        [/冰岛签?|Iceland/i, "冰岛", "vfs"],
-                        [/芬兰签?|Finland/i, "芬兰", "vfs"],
-                        [/西班牙签?|Spain/i, "西班牙", "bls"],
-                        [/挪威签?|Norway/i, "挪威", "vfs"],
-                        [/瑞典签?|Sweden/i, "瑞典", "vfs"],
-                        [/瑞士签?|Switzerland/i, "瑞士", "tls"],
-                        [/德国签?|Germany/i, "德国", "tls"],
-                        [/希腊签?|Greece/i, "希腊", "vfs"],
-                        [/荷兰签?|Netherlands/i, "荷兰", "vfs"],
-                        [/法签|法国签?|France/i, "法国", "tls"],
-                    ];
-                    const dtMatch = subject.match(/(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})/);
-                    const cityHit = CITY_RULES.find(([re]) => re.test(subject))?.[1] || "";
-                    const countryHit = COUNTRY_RULES.find(([re]) => re.test(subject));
-                    const bookedCountry = countryHit?.[1] || "";
-                    const bookedPlatform = countryHit?.[2] || "vfs";
-                    const actualPlaceNs = dtMatch ? (cityHit ? `${dtMatch[1]} ${cityHit}` : dtMatch[1]) : "";
-
-                    const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter((o) => !o.cancelled_at && !o.delete_time);
-                    const subjUpper = subject.toUpperCase();
-                    let hitOrder: OrderEntity | null = null;
-                    let hitCustomerId = "";
-                    let hitCustomerName = "";
-
-                    for (const o of activeOrders) {
-                        const custs = effectiveCustomers(o);
-                        const std = (o.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-                        const forms = std.forms || [];
-                        for (const c of custs) {
-                            const cn = String(c.name || "").trim();
-                            if (cn.length >= 2 && subject.includes(cn)) {
-                                hitOrder = o;
-                                hitCustomerId = c.id;
-                                hitCustomerName = cn;
-                                break;
-                            }
-                            const f = forms.find((x) => x.customer_id === c.id && x.extraction?.fields);
-                            const fields: any = f?.extraction?.fields || {};
-                            const sn = String(fields.surname_pinyin || fields.surname || "").trim().toUpperCase();
-                            const gn = String(fields.givenname_pinyin || fields.given_name || "").trim().toUpperCase();
-                            if (sn.length >= 2 && gn.length >= 2 && (subjUpper.includes(`${sn} ${gn}`) || subjUpper.includes(`${gn} ${sn}`))) {
-                                hitOrder = o;
-                                hitCustomerId = c.id;
-                                hitCustomerName = cn || `${sn} ${gn}`;
-                                break;
-                            }
-                        }
-                        if (hitOrder) break;
-                    }
-
-                    if (hitOrder) {
-                        const now = Date.now();
-                        const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
-                        const std = (hitOrder.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
-                        const existingTracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
-                        let tracksChanged = false;
-                        if (bookedCountry && !existingTracks.some((t) => t.country === bookedCountry && t.status !== "archived")) {
-                            existingTracks.push({
-                                id: `trk_${nanoid(6)}`,
-                                country: bookedCountry,
-                                visa_type: "旅游",
-                                platforms: [bookedPlatform],
-                                status: existingTracks.length === 0 ? "primary" : "parallel",
-                                created_time: now,
-                                updated_time: now,
-                                note: actualPlaceNs ? `NSVisa 已出号：${actualPlaceNs}` : "NSVisa 预约信来源",
-                            });
-                            tracksChanged = true;
-                        }
-                        if (tracksChanged) {
-                            await orderRepo.update(
-                                { id: hitOrder.id },
-                                {
-                                    data: { ...(hitOrder.data || {}), [STANDARD_PLUGIN_ID]: { ...std, country_tracks: existingTracks } },
-                                    version: (hitOrder.version || 1) + 1,
-                                    update_time: now,
-                                },
-                            );
-                        }
-
-                        if (actualPlaceNs) {
-                            const orderAccts = (await accountPoolRepo.find({ order_id: hitOrder.id }, { limit: 100 })).filter((a) => !a.archived && !a.delete_time);
-                            let targetAcct = orderAccts.find(
-                                (a) =>
-                                    (a.platforms || []).includes(bookedPlatform) &&
-                                    (!bookedCountry || String(a.destination || "").includes(bookedCountry)) &&
-                                    (!hitCustomerId || (a.customer_ids || []).includes(hitCustomerId)),
-                            );
-                            let newlySet = false;
-                            if (!targetAcct) {
-                                const cust = effectiveCustomers(hitOrder).find((c) => c.id === hitCustomerId) || effectiveCustomers(hitOrder)[0];
-                                targetAcct = {
-                                    id: nanoid(8),
-                                    create_time: now,
-                                    update_time: now,
-                                    delete_time: null,
-                                    order_id: hitOrder.id,
-                                    seq: orderAccts.length + 1,
-                                    label: `${bookedCountry || "NSVisa"} 预约账号`,
-                                    email: toAddr.split(/[,;\s]+/).find((s) => s.includes("@")) || "nanobee@163.com",
-                                    mailbox_id: null,
-                                    mailbox_labels: [],
-                                    grant_end_time: null,
-                                    password: "",
-                                    customer_ids: hitCustomerId ? [hitCustomerId] : effectiveCustomers(hitOrder).map((c) => c.id),
-                                    platforms: [bookedPlatform],
-                                    departure: cust?.departure || "英国",
-                                    destination: bookedCountry || cust?.destination || "",
-                                    archived: false,
-                                    archived_reason: null,
-                                    fv_numbers: {},
-                                    tls_links: [],
-                                    expected_place: "",
-                                    actual_place: actualPlaceNs,
-                                    vouchers: [],
-                                    appointment_vouchers: [],
-                                    visa_status: "pending",
-                                    remark: `NSVisa 预约信自动归单：${subject}`,
-                                    error: null,
-                                    task_id: null,
-                                    registered_time: now,
-                                    version: 1,
-                                };
-                                await accountPoolRepo.insert(targetAcct);
-                                newlySet = true;
-                            } else if (targetAcct.actual_place !== actualPlaceNs) {
-                                await accountPoolRepo.update(
-                                    { id: targetAcct.id },
-                                    { actual_place: actualPlaceNs, update_time: now, version: (targetAcct.version || 1) + 1 },
-                                );
-                                newlySet = true;
-                            }
-                            if (newlySet) {
-                                void emitEvent({
-                                    type: "appointment.booked",
-                                    source: "email",
-                                    order_id: hitOrder.id,
-                                    dedupe_key: `nsvisa:${targetAcct.id}:${actualPlaceNs}`,
-                                    payload: { order_id: hitOrder.id, account_id: targetAcct.id, actual_place: actualPlaceNs },
-                                }).catch(() => {});
-                            }
-                            await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
-                        }
-
-                        await appendRemark(
-                            hitOrder.id,
-                            `[NSVisa 预约信] ${hitCustomerName}${bookedCountry ? `（${bookedCountry}）` : ""}${actualPlaceNs ? ` 已出号：${actualPlaceNs}` : ` 收到预约信：${subject}`}`,
-                            "auto",
-                        ).catch(() => {});
-                        return {
-                            ...base,
-                            status: "ok",
-                            detail: `NSVisa 自动归单：${hitCustomerName} → #${hitOrder.id}${bookedCountry ? ` [${bookedCountry}]` : ""}${actualPlaceNs ? ` ${actualPlaceNs}` : ""}`,
-                        };
-                    }
+                const bookingDate = /(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})/;
+                const isBooking = /预约信|预约成功|\[nsvisa\]/i.test(subject);
+                if (isBooking && /取消|改约|改期|未成功|失败|cancel|reschedul/i.test(subject)) {
+                    return { ...base, status: "skipped", detail: "预约变更或取消邮件，请人工核对" };
                 }
-
-                if (!toAddr) return { ...base, status: "skipped", detail: "邮件无收件人地址" };
-
-                const accounts = await accountPoolRepo.find({}, { limit: 1000 });
-                const matched = accounts.filter((a) => !a.archived && a.email && toAddr.includes(a.email.toLowerCase()));
-                if (matched.length === 0) {
-                    return { ...base, status: "skipped", detail: `收件箱 ${toAddr} 未匹配到办签账号` };
-                }
+                const addresses: string[] = toAddr.match(/[a-z0-9.!#$%&*+\/=?^_{|}~-]+@[a-z0-9.-]+/gi) || [];
+                if (!addresses.length) return { ...base, status: "skipped", detail: "邮件无收件人地址" };
+                const matched = (await accountPoolRepo.find()).filter((a) =>
+                    !a.archived && !a.delete_time && addresses.includes(String(a.email || "").trim().toLowerCase()),
+                );
+                if (!matched.length) return { ...base, status: "skipped", detail: "收件箱未匹配到办签账号" };
 
                 // 列表接口不含正文：命中账号后再按需拉取完整正文（自动剥离 HTML）
-                if (snippet.length < 40) {
+                if (snippet.length < 40 || (isBooking && !bookingDate.test(subject + " " + snippet))) {
                     const stripHtml = (h: string) =>
                         String(h || "")
                             .replace(/<head[\s\S]*?<\/head>/gi, " ")
@@ -1100,6 +939,200 @@ async function runActionStep(
                 }
                 snippet = snippet.slice(0, 8000);
 
+                if (isBooking) {
+                    const CITY_RULES: Array<[RegExp, string]> = [
+                        [/\bLondon\b|伦敦/i, "伦敦"],
+                        [/\bManchester\b|曼彻斯特|曼城/i, "曼彻斯特"],
+                        [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
+                        [/\bBeijing\b|北京/i, "北京"],
+                        [/\bShanghai\b|上海/i, "上海"],
+                        [/\bGuangzhou\b|广州/i, "广州"],
+                        [/\bShenzhen\b|深圳/i, "深圳"],
+                        [/\bChengdu\b|成都/i, "成都"],
+                        [/\bChongqing\b|重庆/i, "重庆"],
+                        [/\bChangsha\b|长沙/i, "长沙"],
+                        [/\bWuhan\b|武汉/i, "武汉"],
+                        [/\bFuzhou\b|福州/i, "福州"],
+                        [/\bJinan\b|济南/i, "济南"],
+                        [/\bShenyang\b|沈阳/i, "沈阳"],
+                        [/\bHangzhou\b|杭州/i, "杭州"],
+                        [/\bNanjing\b|南京/i, "南京"],
+                    ];
+                    const COUNTRY_RULES: Array<[RegExp, string, PoolPlatform]> = [
+                        [/葡萄牙签?|Portugal/i, "葡萄牙", "vfs"],
+                        [/意大利签?|Italy/i, "意大利", "vfs"],
+                        [/冰岛签?|Iceland/i, "冰岛", "vfs"],
+                        [/芬兰签?|Finland/i, "芬兰", "vfs"],
+                        [/西班牙签?|Spain/i, "西班牙", "bls"],
+                        [/挪威签?|Norway/i, "挪威", "vfs"],
+                        [/瑞典签?|Sweden/i, "瑞典", "vfs"],
+                        [/瑞士签?|Switzerland/i, "瑞士", "tls"],
+                        [/德国签?|Germany/i, "德国", "tls"],
+                        [/希腊签?|Greece/i, "希腊", "vfs"],
+                        [/荷兰签?|Netherlands/i, "荷兰", "vfs"],
+                        [/法签|法国签?|France/i, "法国", "tls"],
+                    ];
+                    const dtMatch = subject.match(bookingDate) || snippet.match(bookingDate);
+                    const dateText = dtMatch?.[1].replace(/ +(\d{1,2}):/, (_, hour: string) => " " + hour.padStart(2, "0") + ":") || "";
+                    if (!dateText || !Number.isFinite(Date.parse(dateText.replace(/\s+/, "T")))) {
+                        return { ...base, status: "skipped", detail: "预约信缺少可核实的日期时间，请人工处理" };
+                    }
+                    const cityHit = CITY_RULES.find(([re]) => re.test(subject + " " + snippet))?.[1] || "";
+                    const countryHit = COUNTRY_RULES.find(([re]) => re.test(subject));
+                    const bookedCountry = countryHit?.[1] || "";
+                    const actualPlaceNs = [dateText, cityHit].filter(Boolean).join(" ");
+
+                    const orderIds = [...new Set(matched.map((acc) => acc.order_id))];
+                    const activeOrders = (await orderRepo.find({ id: { $in: orderIds } }))
+                        .filter((order) => !order.cancelled_at && !order.delete_time);
+                    const tokens = subject.toUpperCase().match(/[\p{Script=Han}]+|[A-Z]+/gu) || [];
+                    const normalizedSubject = " " + tokens.join(" ") + " ";
+                    const candidates = activeOrders.flatMap((order) => {
+                        const std = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                        return effectiveCustomers(order).flatMap((customer) => {
+                            const account = matched.find((acc) => acc.order_id === order.id && (acc.customer_ids || []).includes(customer.id));
+                            if (!account) return [];
+                            const name = String(customer.name || "").trim().toUpperCase();
+                            const fields = (std.forms || []).find((f) => f.customer_id === customer.id)?.extraction?.fields;
+                            const surname = String(fields?.surname_pinyin || fields?.surname || "").trim().toUpperCase();
+                            const given = String(fields?.givenname_pinyin || fields?.given_name || "").trim().toUpperCase();
+                            const matchName = name.length >= 2 && normalizedSubject.includes(" " + name + " ");
+                            const matchPinyin = surname && given && [surname + " " + given, given + " " + surname]
+                                .some((full) => normalizedSubject.includes(" " + full + " "));
+                            return matchName || matchPinyin ? [{ order, customer, account }] : [];
+                        });
+                    });
+                    if (candidates.length !== 1) {
+                        return { ...base, status: "skipped", detail: "预约信未唯一匹配收件邮箱下的申请人，请人工确认" };
+                    }
+                    const [{ order: hitOrder, customer, account: mailboxAccount }] = candidates;
+                    const hitCustomerId = customer.id;
+                    const hitCustomerName = customer.name;
+                    const bookedPlatform = countryHit?.[2] || mailboxAccount.platforms?.[0];
+                    if (!bookedPlatform) return { ...base, status: "skipped", detail: "无法确认预约平台，请人工核对" };
+
+                    const now = Date.now();
+                    const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
+                    const std = (hitOrder.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                    const existingTracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
+                    const primaryCountry = effectiveCustomers(hitOrder)[0]?.destination
+                        || (hitOrder.visa_type === "fr" ? "法国" : hitOrder.visa_type === "es" ? "西班牙" : "");
+                    if (bookedCountry && existingTracks.length === 0 && primaryCountry && primaryCountry !== bookedCountry) {
+                        const platform = COUNTRY_RULES.find(([, country]) => country === primaryCountry)?.[2];
+                        existingTracks.push({
+                            id: nanoid(6),
+                            country: primaryCountry,
+                            visa_type: hitOrder.visa_type || "schengen",
+                            platforms: platform ? [platform] : [],
+                            status: "primary",
+                            created_time: hitOrder.create_time,
+                        });
+                    }
+                    let tracksChanged = false;
+                    if (bookedCountry && !existingTracks.some((t) => t.country === bookedCountry && t.status !== "archived")) {
+                        existingTracks.push({
+                            id: `trk_${nanoid(6)}`,
+                            country: bookedCountry,
+                            visa_type: bookedCountry === "法国" ? "fr" : bookedCountry === "西班牙" ? "es" : "schengen",
+                            platforms: [bookedPlatform],
+                            status: existingTracks.length === 0 ? "primary" : "parallel",
+                            created_time: now,
+                            updated_time: now,
+                            note: actualPlaceNs ? `NSVisa 已出号：${actualPlaceNs}` : "NSVisa 预约信来源",
+                        });
+                        tracksChanged = true;
+                    }
+                    if (tracksChanged) {
+                        await orderRepo.update(
+                            { id: hitOrder.id },
+                            {
+                                data: { ...(hitOrder.data || {}), [STANDARD_PLUGIN_ID]: { ...std, country_tracks: existingTracks } },
+                                version: (hitOrder.version || 1) + 1,
+                                update_time: now,
+                            },
+                        );
+                    }
+
+                    if (actualPlaceNs) {
+                        const orderAccts = (await accountPoolRepo.find({ order_id: hitOrder.id }, { limit: 100 })).filter((a) => !a.archived && !a.delete_time);
+                        let targetAcct = orderAccts.find(
+                            (a) =>
+                                addresses.includes(String(a.email || "").trim().toLowerCase()) &&
+                                (a.platforms || []).includes(bookedPlatform) &&
+                                (!bookedCountry || String(a.destination || "").includes(bookedCountry)) &&
+                                (!hitCustomerId || (a.customer_ids || []).includes(hitCustomerId)),
+                        );
+                        let newlySet = false;
+                        if (!targetAcct) {
+                            const cust = effectiveCustomers(hitOrder).find((c) => c.id === hitCustomerId) || effectiveCustomers(hitOrder)[0];
+                            targetAcct = {
+                                id: nanoid(8),
+                                create_time: now,
+                                update_time: now,
+                                delete_time: null,
+                                order_id: hitOrder.id,
+                                seq: orderAccts.length + 1,
+                                label: `${bookedCountry || "NSVisa"} 预约账号`,
+                                email: mailboxAccount.email,
+                                mailbox_id: null,
+                                mailbox_labels: [],
+                                grant_end_time: null,
+                                password: "",
+                                customer_ids: hitCustomerId ? [hitCustomerId] : effectiveCustomers(hitOrder).map((c) => c.id),
+                                platforms: [bookedPlatform],
+                                departure: cust?.departure || "英国",
+                                destination: bookedCountry || cust?.destination || "",
+                                archived: false,
+                                archived_reason: null,
+                                fv_numbers: {},
+                                tls_links: [],
+                                expected_place: "",
+                                actual_place: actualPlaceNs,
+                                vouchers: [],
+                                appointment_vouchers: [],
+                                visa_status: "pending",
+                                remark: `NSVisa 预约信自动归单：${subject}`,
+                                error: null,
+                                task_id: null,
+                                registered_time: now,
+                                version: 1,
+                            };
+                            await accountPoolRepo.insert(targetAcct);
+                            newlySet = true;
+                        } else if (targetAcct.actual_place !== actualPlaceNs) {
+                            await accountPoolRepo.update(
+                                { id: targetAcct.id },
+                                { actual_place: actualPlaceNs, update_time: now, version: (targetAcct.version || 1) + 1 },
+                            );
+                            newlySet = true;
+                        }
+                        if (newlySet) {
+                            void emitEvent({
+                                type: "appointment.booked",
+                                source: "email",
+                                order_id: hitOrder.id,
+                                dedupe_key: `nsvisa:${targetAcct.id}:${actualPlaceNs}`,
+                                payload: { order_id: hitOrder.id, account_id: targetAcct.id, actual_place: actualPlaceNs },
+                            }).catch(() => {});
+                        }
+                        await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
+                    }
+
+                    await appendRemark(
+                        hitOrder.id,
+                        `[NSVisa 预约信] ${hitCustomerName}${bookedCountry ? `（${bookedCountry}）` : ""}${actualPlaceNs ? ` 已出号：${actualPlaceNs}` : ` 收到预约信：${subject}`}`,
+                        "auto",
+                    ).catch(() => {});
+                    return {
+                        ...base,
+                        status: "ok",
+                        detail: `NSVisa 自动归单：${hitCustomerName} → #${hitOrder.id}${bookedCountry ? ` [${bookedCountry}]` : ""}${actualPlaceNs ? ` ${actualPlaceNs}` : ""}`,
+                    };
+                }
+
+                if (matched.length !== 1) {
+                    return { ...base, status: "skipped", detail: "收件邮箱关联多个办签账号，请人工确认" };
+                }
                 const VISA_STATUS_MAP: Record<string, string> = {
                     to_embassy: "transferred_to_embassy",
                     transferred_to_embassy: "transferred_to_embassy",
@@ -1162,7 +1195,7 @@ async function runActionStep(
 
                 if (isLlmConfigured()) {
                     const prompt = `${pl.ai_prompt || "分析这封签证邮件"}\n\n邮件标题：${subject}\n邮件正文：${snippet || "（无正文）"}\n\n请只返回 JSON：\n{"actual_place": "若邮件确认已约到具体递签时间地点（如 TLScontact Your appointment has been confirmed），提取为 YYYY-MM-DD HH:MM 城市（例 2026-12-28 10:00 爱丁堡），否则 null", "visa_status": "transferred_to_embassy|returned_to_center|awaiting_delivery|completed|null", "alert": "若有预约确认/补件/改期/拒签或重要进展则简短中文总结，否则空字符串"}`;
-                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 1200 }).catch(() => "");
+                    const raw = await llmChat([{ role: "user", content: prompt }], { maxTokens: 1200 });
                     const m = raw.match(/\{[\s\S]*\}/);
                     if (m) {
                         try {
@@ -1290,7 +1323,7 @@ async function runActionStep(
                     accountsByOrder.set(acc.order_id, list);
                 }
 
-                const today = new Date(now).toISOString().slice(0, 10);
+                const today = new Date(now + 8 * 3_600_000).toISOString().slice(0, 10);
                 const todayStartMs = Date.parse(`${today}T00:00:00Z`);
                 const tag = `[SLA 预警 ${today}]`;
                 const STALL_HOURS: Partial<Record<string, number>> = {
@@ -1456,17 +1489,18 @@ export async function recoverStaleProcessingEvents(
     let recovered = 0;
     let failed = 0;
     for (const ev of processing) {
+        if (ev.id === activeEventId) continue;
         const lastTs = ev.update_time || ev.create_time || 0;
         if (lastTs >= cutoff) continue;
         if ((ev.attempts ?? 0) >= (ev.max_attempts ?? 3)) {
             await eventRepo.update(
-                { id: ev.id },
+                { id: ev.id, status: "processing", update_time: ev.update_time },
                 { status: "failed", error: "事件执行超时/进程重启中断", update_time: now },
             );
             failed++;
         } else {
             await eventRepo.update(
-                { id: ev.id },
+                { id: ev.id, status: "processing", update_time: ev.update_time },
                 { status: "pending", update_time: now },
             );
             recovered++;
@@ -1479,33 +1513,63 @@ export async function recoverStaleProcessingEvents(
 }
 
 let workerRunning = false;
+let activeEventId: string | null = null;
 
 export async function processNextPendingEvents(): Promise<number> {
     if (workerRunning) return 0;
     workerRunning = true;
     let processed = 0;
     try {
-        const pending = await eventRepo.find({ status: "pending" }, { limit: 10 });
+        const pending = await eventRepo.find({ status: "pending" }, { limit: 10, oldestFirst: true });
         if (pending.length === 0) return 0;
         const pipelines = (await pipelineRepo.find({ enabled: true }, { limit: 200 }));
 
         for (const ev of pending) {
-            await eventRepo.update({ id: ev.id }, { status: "processing", attempts: (ev.attempts || 0) + 1, update_time: Date.now() });
+            activeEventId = ev.id;
+            const attempts = (ev.attempts || 0) + 1;
+            const claimed = await eventRepo.update(
+                { id: ev.id, status: "pending" },
+                { status: "processing", attempts, update_time: Date.now() },
+            );
+            if (!claimed) continue;
             const payloadStr = JSON.stringify(ev.payload || {}).toLowerCase();
+            const manualSla = ev.type === "sla.scan_requested"
+                || (ev.type === "timer.tick" && ["manual-ui", "dashboard-ui"].includes(ev.source));
+            const dryRun = ev.type === "automation.pipeline_test" || ev.source === "manual-test";
             const matchedPipelines = pipelines.filter((p) => {
+                if (dryRun) return p.id === ev.payload?.pipeline_id;
+                if (manualSla) return p.id === "builtin_sla_radar";
                 if (p.trigger_event !== "*" && p.trigger_event !== ev.type) return false;
                 if (p.match_keyword && !payloadStr.includes(p.match_keyword.toLowerCase())) return false;
                 return true;
             });
 
             const logs: EventActionLog[] = [...(ev.actions_taken || [])];
-            let hasError = false;
-            let lastErr = "";
+            let hasError = (dryRun || manualSla) && matchedPipelines.length === 0;
+            let lastErr = hasError ? "目标规则不存在或已停用" : "";
 
             for (const pl of matchedPipelines) {
-                for (const step of pl.actions || []) {
-                    const log = await runActionStep(ev, pl, step);
-                    logs.push(log);
+                for (const [index, step] of (pl.actions || []).entries()) {
+                    if (manualSla && step.type !== "sla_radar_scan") continue;
+                    const stepKey = JSON.stringify([pl.id, index, step.type]);
+                    const firstOfType = (pl.actions || []).findIndex((action) => action.type === step.type) === index;
+                    if (logs.some((log) => log.status !== "error" && (
+                        log.step_key === stepKey ||
+                        (!log.step_key && firstOfType && log.pipeline_id === pl.id && log.action === step.type)
+                    ))) continue;
+                    const log: EventActionLog = dryRun ? {
+                        pipeline_id: pl.id,
+                        pipeline_name: pl.name,
+                        action: step.type,
+                        status: "skipped",
+                        detail: "仅预览动作，未执行",
+                        time: Date.now(),
+                    } : await runActionStep(ev, pl, step);
+                    logs.push({ ...log, step_key: stepKey });
+                    await eventRepo.update(
+                        { id: ev.id, status: "processing", attempts },
+                        { actions_taken: logs, update_time: Date.now() },
+                    );
                     if (log.status === "error") {
                         hasError = true;
                         lastErr = log.detail;
@@ -1513,88 +1577,165 @@ export async function processNextPendingEvents(): Promise<number> {
                 }
             }
 
-            const attempts = (ev.attempts || 0) + 1;
             const finalStatus: AutomationEventStatus = hasError
                 ? (attempts >= (ev.max_attempts || 3) ? "failed" : "pending")
                 : "done";
 
             await eventRepo.update(
-                { id: ev.id },
+                { id: ev.id, status: "processing", attempts },
                 { status: finalStatus, error: hasError ? lastErr : null, actions_taken: logs, update_time: Date.now() },
             );
             processed++;
         }
     } finally {
+        activeEventId = null;
         workerRunning = false;
     }
     return processed;
 }
 
-const namailLastSeen = new Map<string, string>();
-let namailSeeded = false;
+let namailPolling = false;
 
 async function pollNamailToEvents(): Promise<void> {
+    if (namailPolling) return;
+    namailPolling = true;
     try {
         const { namailClient } = await import("../../lib/namail-client");
         if (!namailClient.isConfigured()) return;
         const statuses = await namailClient.getStatus();
-        if (!namailSeeded) {
-            for (const s of statuses) {
-                namailLastSeen.set(s.account, s.lastReceived);
+        for (const mailbox of statuses) {
+            const id = "namail:" + mailbox.account;
+            try {
+                const cursor = await mailCursorRepo.findOne({ id });
+                // Start with a short overlap for mailboxes this worker has never seen.
+                const previous = cursor?.value ? JSON.parse(cursor.value) as { time: number; ids: number[] }
+                    : { time: Date.now() - 2 * 60 * 60_000, ids: [] };
+                const mailTime = (mail: { dateTs: number; date: string }) => Date.parse(mail.date)
+                    || (mail.dateTs < 1e12 ? mail.dateTs * 1000 : mail.dateTs);
+                let limit = 50;
+                let gap = false;
+                let mails = await namailClient.listMails(mailbox.account, limit);
+                while (mails.length && mails.every((mail) => mailTime(mail) >= previous.time)
+                    && mails.length < mailbox.mails) {
+                    if (limit >= mailbox.mails) {
+                        gap = true;
+                        break;
+                    }
+                    limit = Math.min(limit * 2, mailbox.mails);
+                    const batch = await namailClient.listMails(mailbox.account, limit);
+                    if (batch.length <= mails.length) {
+                        gap = true;
+                        break;
+                    }
+                    mails = batch;
+                }
+                let latest = previous.time;
+                let latestIds = new Set(previous.ids);
+                for (const mail of mails) {
+                    const time = mailTime(mail);
+                    if (!mail.id || !time || time < previous.time || (time === previous.time && previous.ids.includes(mail.id))) continue;
+                    await emitEvent({
+                        type: "email.received",
+                        source: "namail",
+                        dedupe_key: "namail:" + mailbox.account + ":" + mail.id,
+                        payload: {
+                            namail_account: mailbox.account,
+                            namail_mail_id: mail.id,
+                            from: mail.from,
+                            to: mail.to || mailbox.address,
+                            subject: mail.subject,
+                            snippet: mail.summary,
+                        },
+                    });
+                    if (time > latest) {
+                        latest = time;
+                        latestIds = new Set();
+                    }
+                    if (time === latest) latestIds.add(mail.id);
+                }
+                if (gap) {
+                    console.warn("[Automation] Namail list did not reach the saved cursor; retaining it for retry");
+                    continue;
+                }
+                const value = JSON.stringify({ time: latest, ids: [...latestIds] });
+                if (!cursor) await mailCursorRepo.insert({ id, value });
+                else if (value !== cursor.value) await mailCursorRepo.update({ id }, { value });
+            } catch (error) {
+                console.warn("[Automation] Namail mailbox poll failed:", error);
             }
-            namailSeeded = true;
-            return;
         }
-        for (const s of statuses) {
-            const prev = namailLastSeen.get(s.account) || "";
-            if (!s.lastReceived || s.lastReceived === prev) continue;
-            namailLastSeen.set(s.account, s.lastReceived);
-            const mails = await namailClient.listMails(s.account, 5).catch(() => []);
-            for (const m of mails) {
-                if (prev && m.date && m.date <= prev) continue;
-                await emitEvent({
-                    type: "email.received",
-                    source: "namail",
-                    dedupe_key: `namail:${s.account}:${m.id}`,
-                    payload: {
-                        namail_account: s.account,
-                        namail_mail_id: m.id,
-                        from: m.from,
-                        to: s.address,
-                        subject: m.subject,
-                        snippet: m.summary,
-                    },
-                });
-            }
-        }
-    } catch {
-        // namail 不可达时静默跳过
+    } catch (error) {
+        console.warn("[Automation] Namail poll failed:", error);
+    } finally {
+        namailPolling = false;
     }
 }
 
+let emailPolling = false;
+let emailPollingError: string | null = null;
+
 async function pollRecentEmailsToEvents(): Promise<void> {
+    if (emailPolling) return;
+    emailPolling = true;
     try {
-        const res: any = await emailClient.listEmails({ limit: 30 });
-        const list = res?.list || [];
-        for (const m of list) {
-            if (!m?.id) continue;
-            await emitEvent({
-                type: "email.received",
-                source: "email-typer",
-                dedupe_key: `email:${m.id}`,
-                payload: {
-                    email_id: m.id,
-                    from: m.from || "",
-                    to: m.to || "",
-                    subject: m.subject || "",
-                    snippet: String(m.text || m.snippet || "").slice(0, 500),
-                },
-            });
+        if (!emailClient.isConfigured()) {
+            emailPollingError = null;
+            return;
         }
-    } catch {
-        // 静默忽略邮箱轮询瞬时失败
+        const id = "automation:email-typer";
+        const cursor = await mailCursorRepo.findOne({ id });
+        const anchors = new Set<string>(cursor?.value ? JSON.parse(cursor.value) : []);
+        const pageSize = 50;
+        const bootstrapAfter = Date.now() - 2 * 60 * 60_000;
+        const firstPage: string[] = [];
+        const seen = new Set<string>();
+        for (let page = 1; ; page++) {
+            const { list, total } = await emailClient.listEmails({ limit: pageSize, page });
+            if (!list.length) break;
+            if (page === 1) firstPage.push(...list.map((mail) => mail.id).filter(Boolean));
+            let boundary = false;
+            let advanced = false;
+            for (const mail of list) {
+                if (!mail.id || seen.has(mail.id)) continue;
+                advanced = true;
+                seen.add(mail.id);
+                if (anchors.has(mail.id)) {
+                    boundary = true;
+                    break;
+                }
+                const timestamp = mail.time > 0 && mail.time < 1e12 ? mail.time * 1000 : mail.time;
+                if (!anchors.size && timestamp > 0 && timestamp < bootstrapAfter) {
+                    boundary = true;
+                    break;
+                }
+                await emitEvent({
+                    type: "email.received",
+                    source: "email-typer",
+                    dedupe_key: "email:" + mail.id,
+                    payload: {
+                        email_id: mail.id,
+                        from: mail.from || "",
+                        to: mail.to || "",
+                        subject: mail.subject || "",
+                    },
+                });
+            }
+            if (boundary || list.length < pageSize || (total > 0 && page * pageSize >= total)) break;
+            if (!advanced) throw new Error("邮箱分页没有推进");
+        }
+        if (firstPage.length) {
+            const value = JSON.stringify(firstPage);
+            if (!cursor) await mailCursorRepo.insert({ id, value });
+            else if (cursor.value !== value) await mailCursorRepo.update({ id }, { value });
+        }
+        emailPollingError = null;
+    } catch (error) {
+        emailPollingError = "常规邮箱同步失败，下次轮询会从原游标补拉";
+        console.warn("[Automation] email poll failed:", error);
+    } finally {
+        emailPolling = false;
+        await pollNamailToEvents();
     }
-    await pollNamailToEvents();
 }
 
 const TIMER_TICK_INTERVAL_MS = 30 * 60_000;
@@ -1624,6 +1765,7 @@ export function startAutomationEngine(): void {
     setInterval(() => {
         void recoverStaleProcessingEvents().catch((e) => console.error("[Automation] recover stale error:", e));
     }, 60_000);
+    void pollRecentEmailsToEvents();
     setInterval(() => {
         void pollRecentEmailsToEvents();
     }, 120_000);

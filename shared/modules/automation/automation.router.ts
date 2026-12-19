@@ -14,6 +14,11 @@ export const automationRoutes = {
         request: {} as { status?: AutomationEventStatus; type?: string; limit?: number; auth?: string },
         response: {} as { success: boolean; data?: { list: AutomationEventEntity[]; total: number }; message?: string },
     },
+    eventStatus: {
+        path: "/event-status",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { event: AutomationEventEntity }; message?: string },
+    },
     emit: {
         path: "/emit",
         request: {} as {
@@ -106,6 +111,10 @@ export const automationRoutes = {
                 }>;
                 done_events_24h: number;
                 failed_events_24h: number;
+                mail_bridge_error: string | null;
+                pending_events: number;
+                processing_events: number;
+                oldest_pending_at: number | null;
                 active_pipelines: number;
                 generated_at: number;
             };

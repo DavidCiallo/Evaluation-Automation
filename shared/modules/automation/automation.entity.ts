@@ -17,6 +17,7 @@ export interface EventActionLog {
     pipeline_id: string;
     pipeline_name: string;
     action: string;
+    step_key?: string;
     status: "ok" | "skipped" | "error";
     detail: string;
     time: number;
@@ -87,6 +88,8 @@ export const EVENT_TYPE_OPTIONS: Array<{ value: AutomationEventType; label: stri
     { value: "material.packed", label: "材料打包完成 (material.packed)" },
     { value: "order.sla_alert", label: "SLA 临期/滞留预警 (order.sla_alert)" },
     { value: "timer.tick", label: "定时巡检触发 (timer.tick)" },
+    { value: "sla.scan_requested", label: "手动 SLA 巡检" },
+    { value: "automation.pipeline_test", label: "规则动作预览" },
     { value: "system.error", label: "系统异常/报错 (system.error)" },
 ];
 
