@@ -30,6 +30,7 @@ export async function llmChat(messages: LlmMessage[], opts?: { temperature?: num
             Authorization: `Bearer ${key}`,
         },
         body: JSON.stringify(body),
+        signal: AbortSignal.timeout(60_000),
     });
     if (!res.ok) {
         const text = await res.text().catch(() => "");
