@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link } from "react-router-dom"
 import { Pencil, Play, Plus, RefreshCw, Trash2 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -241,8 +241,10 @@ export function JobsPage() {
     const [busy, setBusy] = useState(false)
     const [page, setPage] = useState(1)
     const PAGE_SIZE = 10
+    const requestCount = useRef(0)
 
     const load = async (silent = false) => {
+        const request = ++requestCount.current
         if (!silent) setLoading(true)
         try {
             const res: any = await jobApi.list({
@@ -251,11 +253,13 @@ export function JobsPage() {
                 limit: 100,
                 auth,
             })
+            if (request !== requestCount.current) return
+            if (res?.success === false) throw new Error(res.message || "加载任务失败")
             setJobs((res?.data?.list as JobDTO[]) || [])
         } catch (e: any) {
-            if (!silent) toast.error(`加载失败: ${e?.message || ""}`)
+            if (!silent && request === requestCount.current) toast.error(`加载失败: ${e?.message || ""}`)
         } finally {
-            if (!silent) setLoading(false)
+            if (request === requestCount.current) setLoading(false)
         }
     }
 
@@ -327,7 +331,7 @@ export function JobsPage() {
     }
 
     const clearJobs = async () => {
-        if (!window.confirm("清空所有自动化任务执行记录？")) return
+        if (!window.confirm("清除已完成或失败的执行记录？")) return
         setBusy(true)
         try {
             const res: any = await jobApi.clear({ auth })
@@ -345,10 +349,31 @@ export function JobsPage() {
         setBusy(true)
         try {
             const res: any = await jobApi.runPending({ task_id: taskFilter === "all" ? undefined : taskFilter, auth })
+            if (res?.success === false) throw new Error(res.message || "执行失败")
+            if (!res?.data?.queued) {
+                toast.info("没有新增任务，符合条件的订单可能已在队列中")
+                await load(true)
+                return
+            }
             toast.success(`已排队 ${res?.data?.queued ?? 0} 个执行记录`)
             await load(true)
         } catch (e: any) {
             toast.error(e?.message || "执行失败")
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const retryJob = async (id: string) => {
+        setBusy(true)
+        try {
+            const res: any = await jobApi.retry({ id, auth })
+            if (!res?.data?.ok) throw new Error(res?.message || "任务状态已变化，或同一订单已有该任务在排队")
+            setStatus("all")
+            toast.success("已排队，将从未完成的步骤继续")
+            await load(true)
+        } catch (error: any) {
+            toast.error(error?.message || "重试失败")
         } finally {
             setBusy(false)
         }
@@ -660,6 +685,11 @@ export function JobsPage() {
                                     </div>
                                 ))}
                                 {detail.error && <p className="text-destructive break-words">{detail.error}</p>}
+                                {detail.status === "failed" && (
+                                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void retryJob(detail.id)}>
+                                        重试未完成步骤
+                                    </Button>
+                                )}
                                 <p className="text-muted-foreground text-xs">
                                     {fmtTime(detail.create_time)} 创建 · {fmtTime(detail.finished_time)} 结束
                                 </p>

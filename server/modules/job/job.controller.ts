@@ -67,8 +67,14 @@ async function list(request: any) {
 async function runOrder(request: { order_id: string; task_ids?: string[] }) {
     if (!request.order_id) throw new Error("order_id is required");
     const jobs = await svc.runOrders([String(request.order_id)], request.task_ids);
-    if (jobs.length === 0) throw new Error("没有可用的自动化任务");
-    return { job_ids: jobs.map((j) => j.id) };
+    if (jobs.length) return { job_ids: jobs.map((j) => j.id), already_pending: false };
+    const [queued, running] = await Promise.all([
+        svc.findJobs({ order_id: request.order_id, status: "queued" }),
+        svc.findJobs({ order_id: request.order_id, status: "running" }),
+    ]);
+    const existing = [...queued, ...running].filter((job) => !request.task_ids?.length || request.task_ids.includes(job.task_id));
+    if (!existing.length) throw new Error("没有可用的自动化任务");
+    return { job_ids: existing.map((job) => job.id), already_pending: true };
 }
 
 async function runPending(request: { task_id?: string }) {
@@ -77,13 +83,19 @@ async function runPending(request: { task_id?: string }) {
 
 async function orderStatus(request: { order_id: string }) {
     if (!request.order_id) throw new Error("order_id is required");
-    const rows = await svc.findJobs({ order_id: String(request.order_id), limit: 1 });
-    const latest = rows[0];
+    const order_id = String(request.order_id);
+    const [rows, queued, running] = await Promise.all([
+        svc.findJobs({ order_id, limit: 1 }),
+        svc.findJobs({ order_id, status: "queued", limit: 1 }),
+        svc.findJobs({ order_id, status: "running", limit: 1 }),
+    ]);
+    const active = running[0] || queued[0];
+    const latest = active || rows[0];
     if (!latest) return { pending: false, latest: null };
     const ctx = await buildContext([latest]);
     const c = ctx.get(latest.order_id);
     return {
-        pending: latest.status === "queued" || latest.status === "running",
+        pending: Boolean(active),
         latest: toJobDTO(latest, {
             order_name: c?.order_name || latest.order_id,
             stage: c ? ORDER_STAGE_LABEL[c.stage as keyof typeof ORDER_STAGE_LABEL] || c.stage : null,
@@ -92,6 +104,11 @@ async function orderStatus(request: { order_id: string }) {
             action_gaps: c?.action_gaps ?? 0,
         }),
     };
+}
+
+async function retry(request: { id: string }) {
+    if (!request.id) throw new Error("缺少任务 ID");
+    return svc.retryJob(request.id);
 }
 
 async function tasks() {
@@ -127,5 +144,5 @@ async function onEvent(request: { order_id: string; event: string }) {
 
 export const jobMount = {
     routes: jobRoutes,
-    handlers: { list, runOrder, runPending, tasks, createTask, updateTask, deleteTask, clear, onEvent, orderStatus },
+    handlers: { list, runOrder, runPending, retry, tasks, createTask, updateTask, deleteTask, clear, onEvent, orderStatus },
 };

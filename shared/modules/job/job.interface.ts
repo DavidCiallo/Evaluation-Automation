@@ -27,6 +27,7 @@ export interface JobListResponse {
 
 export interface JobRunOrderResponse {
     job_ids: string[];
+    already_pending?: boolean;
 }
 
 export interface JobRunPendingResponse {

@@ -24,6 +24,11 @@ export const jobRoutes = {
         request: {} as { task_id?: string; auth?: string },
         response: {} as JobRunPendingResponse,
     },
+    retry: {
+        path: "/retry",
+        request: {} as { id: string; auth?: string },
+        response: {} as { success: boolean; data?: { ok: boolean }; message?: string },
+    },
     tasks: {
         path: "/tasks",
         request: {} as { auth?: string },

@@ -31,6 +31,8 @@ export interface JobEntity {
     trigger_event?: string | null;
     /** 本次任务实际执行的步骤 */
     steps_plan?: string[];
+    lease_until?: number | null;
+    lease_token?: string | null;
     status: JobStatus;
     steps: JobStepResult[];
     error: string | null;

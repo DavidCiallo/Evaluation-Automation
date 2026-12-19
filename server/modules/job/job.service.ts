@@ -6,7 +6,7 @@ import { syncSubmissionsToContracts } from "../form/submission-sync.service";
 import { evaluateOrderStages, getStageWaivers } from "../order/stage.service";
 import { appendRemark, dispatchPluginAction } from "../order/order.service";
 import type { OrderEntity } from "../../../shared/modules/order/order.entity";
-import type { PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
+import { isRegistrationDone, type PoolAccountEntity } from "../../../shared/modules/account-pool/account-pool.entity";
 import {
     STANDARD_PLUGIN_ID,
     effectiveCustomers,
@@ -31,6 +31,7 @@ const dispatch = (...args: Parameters<typeof import("../robot-task/robot-task.se
     import("../robot-task/robot-task.service").then((m) => m.dispatch(...args));
 
 const jobRepo: Repository<JobEntity> = Repository.instance("Job");
+const completionRepo = Repository.instance<{ id: string; task_id: string; order_id: string }>("JobCompletion");
 const taskRepo: Repository<AutomationTask> = Repository.instance("AutomationTask");
 const orderRepo: Repository<OrderEntity> = Repository.instance("Order");
 const accountRepo: Repository<PoolAccountEntity> = Repository.instance("AccountPool");
@@ -45,11 +46,6 @@ export interface StageSummary {
 
 function activeOrders(orders: OrderEntity[]): OrderEntity[] {
     return orders.filter((o) => !o.cancelled_at && !o.delete_time);
-}
-
-async function hasUnfinishedRobot(orderId: string): Promise<boolean> {
-    const { hasUnfinished } = await import("../robot-task/robot-task.service");
-    return hasUnfinished(orderId);
 }
 
 async function describeStage(evaluation: Evaluation): Promise<string> {
@@ -128,30 +124,34 @@ const HOOKS: Record<string, { available: () => boolean; run: (order: OrderEntity
             const evaluation = await evaluateOrderStages(order);
             const run: StepRun = { message: null, stage: evaluation.current, waivers: getStageWaivers(order) };
             if (evaluation.current !== "registration" || run.waivers.account_allocation) return run;
-            if (await hasUnfinishedRobot(order.id)) return run;
-            const accounts = await accountRepo.find({ order_id: order.id }, { limit: 500 });
-            if (accounts.length === 0) return run;
+            const accounts = (await accountRepo.find({ order_id: order.id }))
+                .filter((account) => !account.archived && !account.delete_time && !isRegistrationDone(account));
+            if (!accounts.length) return run;
+
+            const { findTasks } = await import("../robot-task/robot-task.service");
+            const robotTasks = await findTasks({ order_id: order.id });
+            const active = new Set(robotTasks.filter((task) => task.status !== "succeeded" && task.status !== "failed")
+                .map((task) => task.account_id));
             let dispatched = 0;
-            let needsCredentials = 0;
-            let failed = 0;
-            for (const a of accounts) {
-                if (!a.email || !a.password) {
-                    needsCredentials++;
+            let waiting = 0;
+            const blocked: string[] = [];
+            for (const account of accounts) {
+                if (active.has(account.id)) { waiting++; continue; }
+                if (!account.email || !account.password) {
+                    blocked.push((account.label || account.id) + " 缺少邮箱或密码");
                     continue;
                 }
                 try {
-                    await dispatch(order.id, a.id);
+                    await dispatch(order.id, account.id);
                     dispatched++;
-                } catch (e) {
-                    failed++;
-                    console.error(`[Job] dispatch failed for ${order.id}/${a.id}`, e);
+                } catch (error) {
+                    blocked.push((account.label || account.id) + "：" + (error instanceof Error ? error.message : String(error)));
                 }
             }
-            if (dispatched + needsCredentials + failed === 0) return run;
-            const parts = [`派发注册任务 ${dispatched} 个`];
-            if (needsCredentials > 0) parts.push(`${needsCredentials} 个待填邮箱密码`);
-            if (failed > 0) parts.push(`${failed} 个失败`);
-            return { ...run, message: parts.join("，") };
+            if (blocked.length) {
+                throw new Error(["已派发 " + dispatched + " 个", "等待回调 " + waiting + " 个", ...blocked].join("；"));
+            }
+            return { ...run, message: "已派发 " + dispatched + " 个注册任务，等待机器人回调 " + (dispatched + waiting) + " 个" };
         },
     },
     sync_visa_status: {
@@ -454,50 +454,126 @@ function planHooks(task: AutomationTask, order: OrderEntity): string[] {
     });
 }
 
-async function execute(id: string): Promise<void> {
-    const job = await jobRepo.findOne({ id });
-    if (!job) return;
-    await jobRepo.update({ id }, { status: "running", started_time: Date.now(), update_time: Date.now() });
-    const startedAt = Date.now();
+const JOB_LEASE_MS = 5 * 60_000;
+const activeJobIds = new Set<string>();
+const activeJobOrders = new Set<string>();
+const enqueueing = new Set<string>();
+let jobWorkerRunning = false;
 
-    const steps: JobStepResult[] = [];
-    let error: string | null = "订单已取消或不存在";
-    const order = await orderRepo.findOne({ id: job.order_id });
-    const task = job.task_id ? await taskRepo.findOne({ id: job.task_id }) : null;
-    if (order && !order.cancelled_at && !order.delete_time) {
+async function recoverInterruptedJobs(): Promise<void> {
+    for (const job of await jobRepo.find({ status: "running" })) {
+        if (activeJobIds.has(job.id) || (job.lease_until || 0) > Date.now()) continue;
+        await jobRepo.update(
+            { id: job.id, status: "running", lease_until: job.lease_until },
+            { status: "queued", lease_until: null, lease_token: null, error: "已恢复中断的任务，等待继续执行" },
+        );
+    }
+}
+
+async function recordJobCompletion(job: JobEntity): Promise<void> {
+    const id = JSON.stringify([job.task_id, job.order_id]);
+    if (!await completionRepo.findOne({ id })) {
+        await completionRepo.insert({ id, task_id: job.task_id, order_id: job.order_id });
+    }
+}
+
+async function execute(job: JobEntity): Promise<void> {
+    const startedAt = job.started_time || Date.now();
+    const leaseToken = nanoid(12);
+    const claimed = await jobRepo.update(
+        { id: job.id, status: "queued" },
+        { status: "running", started_time: startedAt, error: null, lease_token: leaseToken, lease_until: Date.now() + JOB_LEASE_MS },
+    );
+    if (!claimed) return;
+    const updateRunning = (patch: Partial<JobEntity>) => jobRepo.update(
+        { id: job.id, status: "running", lease_token: leaseToken },
+        patch,
+    );
+    const heartbeat = setInterval(() => {
+        void updateRunning({ lease_until: Date.now() + JOB_LEASE_MS }).catch(console.error);
+    }, 30_000);
+    const steps = [...(job.steps || [])];
+    let error: string | null = null;
+    try {
+        const task = job.task_id ? await taskRepo.findOne({ id: job.task_id }) : null;
         const plan = job.steps_plan || [];
-        for (const key of plan) steps.push(await runStep(key, order, task?.ai_prompt));
-        error = steps.find((s) => s.status === "failed")?.message ?? null;
-        if (!error && plan.includes("refresh_stage")) {
-            const evaluation = await evaluateOrderStages(order);
-            if (!evaluation.stages[0] || evaluation.stages[0].state !== "done") {
-                error = "订单信息阶段未完成，跳过";
+        for (const key of plan) {
+            if (steps.some((step) => step.key === key && step.status !== "failed")) continue;
+            const order = await orderRepo.findOne({ id: job.order_id });
+            if (!order || order.cancelled_at || order.delete_time) throw new Error("订单已取消或不存在");
+            const step = await runStep(key, order, task?.ai_prompt);
+            const last = steps.findIndex((item) => item.key === key);
+            if (last >= 0) steps[last] = step;
+            else steps.push(step);
+            if (!await updateRunning({ steps: [...steps], lease_until: Date.now() + JOB_LEASE_MS })) return;
+            if (step.status === "failed") throw new Error(step.message || "步骤执行失败");
+        }
+        if (!steps.some((step) => step.status === "succeeded")) {
+            throw new Error(steps.map((step) => step.message).filter(Boolean).join("；") || "当前无可执行步骤");
+        }
+        if (plan.includes("refresh_stage")) {
+            const current = await orderRepo.findOne({ id: job.order_id });
+            if (!current || current.cancelled_at || (await evaluateOrderStages(current)).stages[0]?.state !== "done") {
+                throw new Error("订单信息阶段未完成");
             }
         }
+        await recordJobCompletion(job);
+    } catch (cause) {
+        error = cause instanceof Error ? cause.message : String(cause);
+    } finally {
+        clearInterval(heartbeat);
     }
-
-    await jobRepo.update(
-        { id },
-        {
-            status: error ? "failed" : "succeeded",
-            steps,
-            error,
-            finished_time: Date.now(),
-            duration_ms: Date.now() - startedAt,
-            update_time: Date.now(),
-        },
-    );
-
-    if (error || !order) return;
-    for (const s of steps) {
-        if (s.status === "succeeded" && s.message) {
-            await appendRemark(order.id, `【${job.task_name}】${s.message}`, "auto").catch(() => {});
+    const applied = await updateRunning({
+        status: error ? "failed" : "succeeded",
+        steps,
+        error,
+        lease_until: null,
+        lease_token: null,
+        finished_time: Date.now(),
+        duration_ms: Date.now() - startedAt,
+    });
+    if (!applied || error) return;
+    for (const step of steps) {
+        if (step.status === "succeeded" && step.message) {
+            await appendRemark(job.order_id, "【" + job.task_name + "】" + step.message, "auto").catch(() => {});
         }
     }
 }
 
-/** 同一订单的评估串行执行 */
-const chains = new Map<string, Promise<void>>();
+async function processQueuedJobs(): Promise<void> {
+    if (jobWorkerRunning) return;
+    jobWorkerRunning = true;
+    try {
+        await recoverInterruptedJobs();
+        const jobs = await jobRepo.find({ status: "queued" }, { oldestFirst: true, limit: 200 });
+        const batch: JobEntity[] = [];
+        const orders = new Set(activeJobOrders);
+        for (const job of jobs) {
+            if (orders.has(job.order_id)) continue;
+            orders.add(job.order_id);
+            batch.push(job);
+            if (batch.length === 4) break;
+        }
+        await Promise.all(batch.map(async (job) => {
+            activeJobIds.add(job.id);
+            activeJobOrders.add(job.order_id);
+            try {
+                await execute(job);
+            } catch (error) {
+                console.error("[Job] execution interrupted:", error);
+            } finally {
+                activeJobIds.delete(job.id);
+                activeJobOrders.delete(job.order_id);
+            }
+        }));
+    } finally {
+        jobWorkerRunning = false;
+    }
+}
+
+function wakeJobWorker(): void {
+    void processQueuedJobs().catch((error) => console.error("[Job] queue error:", error));
+}
 
 async function runJobs(
     task: AutomationTask,
@@ -506,34 +582,35 @@ async function runJobs(
     event: string | null = null,
 ): Promise<JobEntity[]> {
     const jobs: JobEntity[] = [];
-    for (const orderId of orderIds) {
-        const order = await orderRepo.findOne({ id: orderId });
-        jobs.push(
-            await jobRepo.insert({
+    for (const orderId of new Set(orderIds)) {
+        const key = JSON.stringify([task.id, orderId]);
+        if (enqueueing.has(key)) continue;
+        enqueueing.add(key);
+        try {
+            const order = await orderRepo.findOne({ id: orderId });
+            if (!order || order.cancelled_at || order.delete_time) continue;
+            const existing = await jobRepo.find({ order_id: orderId, task_id: task.id, status: { $in: ["queued", "running"] } }, { limit: 1 });
+            if (existing.length) continue;
+            jobs.push(await jobRepo.insert({
                 id: nanoid(10),
                 task_id: task.id,
                 task_name: task.name,
                 order_id: orderId,
                 trigger,
                 trigger_event: event,
-                steps_plan: order ? planHooks(task, order) : task.hooks,
+                steps_plan: planHooks(task, order),
                 status: "queued",
                 steps: [],
                 error: null,
                 started_time: null,
                 finished_time: null,
                 duration_ms: null,
-            }),
-        );
-    }
-    void (async () => {
-        for (const j of jobs) {
-            const prev = chains.get(j.order_id) || Promise.resolve();
-            const next = prev.then(() => execute(j.id)).catch((e) => console.error(`[Job] ${j.id} failed`, e));
-            chains.set(j.order_id, next);
-            await next;
+            }));
+        } finally {
+            enqueueing.delete(key);
         }
-    })();
+    }
+    if (jobs.length) wakeJobWorker();
     return jobs;
 }
 
@@ -604,30 +681,46 @@ export async function runOrders(orderIds: string[], taskIds?: string[]): Promise
     return jobs;
 }
 
-export async function runPending(taskIds?: string[]): Promise<number> {
+export async function runPending(taskIds?: string[], trigger: JobEntity["trigger"] = "manual"): Promise<number> {
     const tasks = await resolveTasks(taskIds);
     if (tasks.length === 0) return 0;
-    const active = activeOrders(await orderRepo.find({}, { limit: 5000 }));
-    const latest = await latestByTask();
+    const active = activeOrders(await orderRepo.find());
     let queued = 0;
-    for (const t of tasks) {
-        const targets = t.only_pending ? active.filter((o) => latest.get(t.id)?.get(o.id)?.status !== "succeeded") : active;
-        queued += (await runJobs(t, targets.map((o) => o.id), "manual")).length;
+    for (const task of tasks) {
+        let targets = active;
+        if (task.only_pending) {
+            const [completed, historical] = await Promise.all([
+                completionRepo.find({ task_id: task.id }),
+                jobRepo.find({ task_id: task.id, status: "succeeded" }),
+            ]);
+            const successful = new Set(completed.map((job) => job.order_id));
+            for (const job of historical) {
+                if (job.steps?.some((step) => step.status === "succeeded")) successful.add(job.order_id);
+            }
+            targets = active.filter((order) => !successful.has(order.id));
+        }
+        queued += (await runJobs(task, targets.map((order) => order.id), trigger)).length;
     }
     return queued;
 }
 
-/** task_id → order_id → 最近一次任务 */
-async function latestByTask(): Promise<Map<string, Map<string, JobEntity>>> {
-    const rows = await jobRepo.find({}, { limit: 20000 });
-    const map = new Map<string, Map<string, JobEntity>>();
-    for (const r of rows) {
-        let perOrder = map.get(r.task_id);
-        if (!perOrder) map.set(r.task_id, (perOrder = new Map()));
-        const cur = perOrder.get(r.order_id);
-        if (!cur || r.create_time > cur.create_time) perOrder.set(r.order_id, r);
-    }
-    return map;
+export async function retryJob(id: string): Promise<{ ok: boolean }> {
+    const job = await jobRepo.findOne({ id });
+    if (!job || job.status !== "failed") return { ok: false };
+    const inProgress = await jobRepo.find({
+        order_id: job.order_id, task_id: job.task_id, status: { $in: ["queued", "running"] },
+    }, { limit: 1 });
+    if (inProgress.length) return { ok: false };
+    const ok = await jobRepo.update({ id, status: "failed" }, {
+        status: "queued",
+        error: null,
+        started_time: null,
+        finished_time: null,
+        duration_ms: null,
+        steps: (job.steps || []).filter((step) => step.status === "succeeded"),
+    });
+    if (ok) wakeJobWorker();
+    return { ok };
 }
 
 export async function findJobs(filter: { order_id?: string; task_id?: string; status?: string; limit?: number }): Promise<JobEntity[]> {
@@ -655,8 +748,12 @@ export async function handleEvent(orderId: string, event: string): Promise<numbe
 
 export async function clearJobs(): Promise<number> {
     const rows = await jobRepo.find({}, { limit: 20000 });
-    for (const r of rows) await jobRepo.hardDelete({ id: r.id });
-    return rows.length;
+    const finished = rows.filter((r) => r.status === "failed" || r.status === "succeeded");
+    for (const r of finished) {
+        if (r.status === "succeeded" && r.steps?.some((step) => step.status === "succeeded")) await recordJobCompletion(r);
+        await jobRepo.hardDelete({ id: r.id });
+    }
+    return finished.length;
 }
 
 const timers = new Map<string, ReturnType<typeof setInterval>>();
@@ -666,7 +763,7 @@ async function tick(taskId: string): Promise<void> {
     if (ticking.has(taskId)) return;
     ticking.add(taskId);
     try {
-        await runPending([taskId]);
+        await runPending([taskId], "scheduled");
     } catch (e) {
         console.error(`[Job] scheduled run failed for ${taskId}`, e);
     } finally {
@@ -692,6 +789,9 @@ export async function pruneOldJobs(keep = MAX_KEPT_JOBS): Promise<number> {
         const sorted = [...rows].sort((a, b) => (b.create_time || 0) - (a.create_time || 0));
         const toDrop = sorted.slice(keep).filter((r) => r.status !== "running" && r.status !== "queued");
         for (const r of toDrop) {
+            if (r.status === "succeeded" && r.steps?.some((step) => step.status === "succeeded")) {
+                await recordJobCompletion(r);
+            }
             await jobRepo.hardDelete({ id: r.id });
         }
         if (toDrop.length > 0) {
@@ -705,9 +805,14 @@ export async function pruneOldJobs(keep = MAX_KEPT_JOBS): Promise<number> {
 }
 
 let pruneTimer: ReturnType<typeof setInterval> | null = null;
+let jobWorkerTimer: ReturnType<typeof setInterval> | null = null;
 
 export function startJobScheduler(): void {
-    void reschedule();
+    void reschedule().catch((error) => console.error("[Job] schedule error:", error));
+    if (!jobWorkerTimer) {
+        jobWorkerTimer = setInterval(wakeJobWorker, 3000);
+        wakeJobWorker();
+    }
     if (!pruneTimer) {
         setTimeout(() => void pruneOldJobs(MAX_KEPT_JOBS), 10_000);
         pruneTimer = setInterval(() => void pruneOldJobs(MAX_KEPT_JOBS), 30 * 60_000);
