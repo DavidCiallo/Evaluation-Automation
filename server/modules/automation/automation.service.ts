@@ -874,6 +874,187 @@ async function runActionStep(
                 const toAddr = String(ev.payload?.to || "").toLowerCase();
                 const subject = String(ev.payload?.subject || "");
                 let snippet = String(ev.payload?.text || ev.payload?.snippet || "").trim();
+
+                // 0ms 快通道：[NSVisa] / 中文「预约信 / 预约成功」跨国预约自动归单（支持中文名/拼音匹配、自动新增国家轨道与回填递签时间城市）
+                if (/\[?nsvisa\]?|预约信|预约成功/i.test(subject)) {
+                    const CITY_RULES: Array<[RegExp, string]> = [
+                        [/\bLondon\b|伦敦/i, "伦敦"],
+                        [/\bManchester\b|曼彻斯特|曼城/i, "曼彻斯特"],
+                        [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
+                        [/\bBeijing\b|北京/i, "北京"],
+                        [/\bShanghai\b|上海/i, "上海"],
+                        [/\bGuangzhou\b|广州/i, "广州"],
+                        [/\bShenzhen\b|深圳/i, "深圳"],
+                        [/\bChengdu\b|成都/i, "成都"],
+                        [/\bChongqing\b|重庆/i, "重庆"],
+                        [/\bChangsha\b|长沙/i, "长沙"],
+                        [/\bWuhan\b|武汉/i, "武汉"],
+                        [/\bFuzhou\b|福州/i, "福州"],
+                        [/\bJinan\b|济南/i, "济南"],
+                        [/\bShenyang\b|沈阳/i, "沈阳"],
+                        [/\bHangzhou\b|杭州/i, "杭州"],
+                        [/\bNanjing\b|南京/i, "南京"],
+                    ];
+                    const COUNTRY_RULES: Array<[RegExp, string, string]> = [
+                        [/葡萄牙签?|Portugal/i, "葡萄牙", "vfs"],
+                        [/意大利签?|Italy/i, "意大利", "vfs"],
+                        [/冰岛签?|Iceland/i, "冰岛", "vfs"],
+                        [/芬兰签?|Finland/i, "芬兰", "vfs"],
+                        [/西班牙签?|Spain/i, "西班牙", "bls"],
+                        [/挪威签?|Norway/i, "挪威", "vfs"],
+                        [/瑞典签?|Sweden/i, "瑞典", "vfs"],
+                        [/瑞士签?|Switzerland/i, "瑞士", "tls"],
+                        [/德国签?|Germany/i, "德国", "tls"],
+                        [/希腊签?|Greece/i, "希腊", "vfs"],
+                        [/荷兰签?|Netherlands/i, "荷兰", "vfs"],
+                        [/法签|法国签?|France/i, "法国", "tls"],
+                    ];
+                    const dtMatch = subject.match(/(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})/);
+                    const cityHit = CITY_RULES.find(([re]) => re.test(subject))?.[1] || "";
+                    const countryHit = COUNTRY_RULES.find(([re]) => re.test(subject));
+                    const bookedCountry = countryHit?.[1] || "";
+                    const bookedPlatform = countryHit?.[2] || "vfs";
+                    const actualPlaceNs = dtMatch ? (cityHit ? `${dtMatch[1]} ${cityHit}` : dtMatch[1]) : "";
+
+                    const activeOrders = (await orderRepo.find({}, { limit: 1000 })).filter((o) => !o.cancelled_at && !o.delete_time);
+                    const subjUpper = subject.toUpperCase();
+                    let hitOrder: OrderEntity | null = null;
+                    let hitCustomerId = "";
+                    let hitCustomerName = "";
+
+                    for (const o of activeOrders) {
+                        const custs = effectiveCustomers(o);
+                        const std = (o.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                        const forms = std.forms || [];
+                        for (const c of custs) {
+                            const cn = String(c.name || "").trim();
+                            if (cn.length >= 2 && subject.includes(cn)) {
+                                hitOrder = o;
+                                hitCustomerId = c.id;
+                                hitCustomerName = cn;
+                                break;
+                            }
+                            const f = forms.find((x) => x.customer_id === c.id && x.extraction?.fields);
+                            const fields: any = f?.extraction?.fields || {};
+                            const sn = String(fields.surname_pinyin || fields.surname || "").trim().toUpperCase();
+                            const gn = String(fields.givenname_pinyin || fields.given_name || "").trim().toUpperCase();
+                            if (sn.length >= 2 && gn.length >= 2 && (subjUpper.includes(`${sn} ${gn}`) || subjUpper.includes(`${gn} ${sn}`))) {
+                                hitOrder = o;
+                                hitCustomerId = c.id;
+                                hitCustomerName = cn || `${sn} ${gn}`;
+                                break;
+                            }
+                        }
+                        if (hitOrder) break;
+                    }
+
+                    if (hitOrder) {
+                        const now = Date.now();
+                        const { appendRemark, ensureFormOrWaiveOnAppointment } = await import("../order/order.service");
+                        const std = (hitOrder.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+                        const existingTracks = Array.isArray(std.country_tracks) ? [...std.country_tracks] : [];
+                        let tracksChanged = false;
+                        if (bookedCountry && !existingTracks.some((t) => t.country === bookedCountry && t.status !== "archived")) {
+                            existingTracks.push({
+                                id: `trk_${nanoid(6)}`,
+                                country: bookedCountry,
+                                visa_type: "旅游",
+                                platforms: [bookedPlatform],
+                                status: existingTracks.length === 0 ? "primary" : "parallel",
+                                created_time: now,
+                                updated_time: now,
+                                note: actualPlaceNs ? `NSVisa 已出号：${actualPlaceNs}` : "NSVisa 预约信来源",
+                            });
+                            tracksChanged = true;
+                        }
+                        if (tracksChanged) {
+                            await orderRepo.update(
+                                { id: hitOrder.id },
+                                {
+                                    data: { ...(hitOrder.data || {}), [STANDARD_PLUGIN_ID]: { ...std, country_tracks: existingTracks } },
+                                    version: (hitOrder.version || 1) + 1,
+                                    update_time: now,
+                                },
+                            );
+                        }
+
+                        if (actualPlaceNs) {
+                            const orderAccts = (await accountPoolRepo.find({ order_id: hitOrder.id }, { limit: 100 })).filter((a) => !a.archived && !a.delete_time);
+                            let targetAcct = orderAccts.find(
+                                (a) =>
+                                    (a.platforms || []).includes(bookedPlatform) &&
+                                    (!bookedCountry || String(a.destination || "").includes(bookedCountry)) &&
+                                    (!hitCustomerId || (a.customer_ids || []).includes(hitCustomerId)),
+                            );
+                            let newlySet = false;
+                            if (!targetAcct) {
+                                const cust = effectiveCustomers(hitOrder).find((c) => c.id === hitCustomerId) || effectiveCustomers(hitOrder)[0];
+                                targetAcct = {
+                                    id: nanoid(8),
+                                    create_time: now,
+                                    update_time: now,
+                                    delete_time: null,
+                                    order_id: hitOrder.id,
+                                    seq: orderAccts.length + 1,
+                                    label: `${bookedCountry || "NSVisa"} 预约账号`,
+                                    email: toAddr.split(/[,;\s]+/).find((s) => s.includes("@")) || "nanobee@163.com",
+                                    mailbox_id: null,
+                                    mailbox_labels: [],
+                                    grant_end_time: null,
+                                    password: "",
+                                    customer_ids: hitCustomerId ? [hitCustomerId] : effectiveCustomers(hitOrder).map((c) => c.id),
+                                    platforms: [bookedPlatform],
+                                    departure: cust?.departure || "英国",
+                                    destination: bookedCountry || cust?.destination || "",
+                                    archived: false,
+                                    archived_reason: null,
+                                    fv_numbers: {},
+                                    tls_links: [],
+                                    expected_place: "",
+                                    actual_place: actualPlaceNs,
+                                    vouchers: [],
+                                    appointment_vouchers: [],
+                                    visa_status: "pending",
+                                    remark: `NSVisa 预约信自动归单：${subject}`,
+                                    error: null,
+                                    task_id: null,
+                                    registered_time: now,
+                                    version: 1,
+                                };
+                                await accountPoolRepo.insert(targetAcct);
+                                newlySet = true;
+                            } else if (targetAcct.actual_place !== actualPlaceNs) {
+                                await accountPoolRepo.update(
+                                    { id: targetAcct.id },
+                                    { actual_place: actualPlaceNs, update_time: now, version: (targetAcct.version || 1) + 1 },
+                                );
+                                newlySet = true;
+                            }
+                            if (newlySet) {
+                                void emitEvent({
+                                    type: "appointment.booked",
+                                    source: "email",
+                                    order_id: hitOrder.id,
+                                    dedupe_key: `nsvisa:${targetAcct.id}:${actualPlaceNs}`,
+                                    payload: { order_id: hitOrder.id, account_id: targetAcct.id, actual_place: actualPlaceNs },
+                                }).catch(() => {});
+                            }
+                            await ensureFormOrWaiveOnAppointment(hitOrder.id).catch(() => {});
+                        }
+
+                        await appendRemark(
+                            hitOrder.id,
+                            `[NSVisa 预约信] ${hitCustomerName}${bookedCountry ? `（${bookedCountry}）` : ""}${actualPlaceNs ? ` 已出号：${actualPlaceNs}` : ` 收到预约信：${subject}`}`,
+                            "auto",
+                        ).catch(() => {});
+                        return {
+                            ...base,
+                            status: "ok",
+                            detail: `NSVisa 自动归单：${hitCustomerName} → #${hitOrder.id}${bookedCountry ? ` [${bookedCountry}]` : ""}${actualPlaceNs ? ` ${actualPlaceNs}` : ""}`,
+                        };
+                    }
+                }
+
                 if (!toAddr) return { ...base, status: "skipped", detail: "邮件无收件人地址" };
 
                 const accounts = await accountPoolRepo.find({}, { limit: 1000 });
@@ -958,7 +1139,7 @@ async function runActionStep(
                     const cityMap: Array<[RegExp, string]> = [
                         [/\bEdinburgh\b|爱丁堡/i, "爱丁堡"],
                         [/\bLondon\b|伦敦/i, "伦敦"],
-                        [/\bManchester\b|曼彻斯特/i, "曼彻斯特"],
+                        [/\bManchester\b|曼彻斯特|曼城/i, "曼彻斯特"],
                         [/\bBeijing\b|北京/i, "北京"],
                         [/\bShanghai\b|上海/i, "上海"],
                         [/\bGuangzhou\b|广州/i, "广州"],

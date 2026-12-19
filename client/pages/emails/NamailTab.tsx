@@ -204,7 +204,7 @@ export function NamailTab({ auth }: { auth: string }) {
                         <Input
                             value={mailQuery}
                             onChange={(e) => setMailQuery(e.target.value)}
-                            placeholder="搜索主题 / 发件人"
+                            placeholder="搜索主题 / 预约信 / 伦敦 / 曼城 / 爱丁堡"
                             className="h-7 pl-7 text-xs"
                         />
                     </div>
@@ -217,6 +217,25 @@ export function NamailTab({ auth }: { auth: string }) {
                     >
                         <RefreshCw className={`size-3.5 ${loadingMails ? "animate-spin" : ""}`} />
                     </Button>
+                </div>
+                <div className="flex flex-wrap items-center gap-1 border-b px-2 py-1.5">
+                    {["NSVisa", "预约信", "伦敦", "曼彻斯特", "曼城", "爱丁堡"].map((kw) => {
+                        const active = mailQuery.trim().toLowerCase() === kw.toLowerCase()
+                        return (
+                            <button
+                                key={kw}
+                                type="button"
+                                onClick={() => setMailQuery(active ? "" : kw)}
+                                className={`rounded-full border px-2 py-0.5 text-[11px] transition ${
+                                    active
+                                        ? "border-primary bg-primary text-primary-foreground"
+                                        : "border-border bg-muted/40 text-muted-foreground hover:bg-muted"
+                                }`}
+                            >
+                                {kw}
+                            </button>
+                        )
+                    })}
                 </div>
                 <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
                     {loadingMails && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}

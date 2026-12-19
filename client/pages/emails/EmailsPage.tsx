@@ -348,7 +348,7 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                     <Search className="text-muted-foreground absolute left-2.5 top-1/2 size-4 -translate-y-1/2" />
                     <Input
                         className="h-9 pl-8 text-sm"
-                        placeholder="搜索发件人 / 收件人 / 主题…"
+                        placeholder="搜索发件人 / 收件人 / 主题（如 预约信、NSVisa、伦敦、曼彻斯特、爱丁堡）…"
                         value={searchInput}
                         onChange={(e) => setSearchInput(e.target.value)}
                     />
@@ -419,6 +419,28 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                         <RefreshCw className={`size-4 ${loading ? "animate-spin" : ""}`} />
                     </Button>
                 </div>
+            </div>
+
+            {/* 常用快捷关键词筛选 */}
+            <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-muted-foreground text-xs">快捷搜索：</span>
+                {["NSVisa", "预约信", "伦敦", "曼彻斯特", "曼城", "爱丁堡", "London", "Manchester", "Edinburgh"].map((kw) => {
+                    const active = searchInput.trim().toLowerCase() === kw.toLowerCase()
+                    return (
+                        <button
+                            key={kw}
+                            type="button"
+                            onClick={() => setSearchInput(active ? "" : kw)}
+                            className={`rounded-full border px-2.5 py-0.5 text-xs transition ${
+                                active
+                                    ? "border-primary bg-primary text-primary-foreground"
+                                    : "border-border bg-muted/40 text-muted-foreground hover:bg-muted"
+                            }`}
+                        >
+                            {kw}
+                        </button>
+                    )
+                })}
             </div>
 
             {/* 全宽表格（对齐线上 InboxTable） */}
