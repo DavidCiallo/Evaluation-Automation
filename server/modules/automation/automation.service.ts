@@ -933,19 +933,20 @@ async function runActionStep(
                 let actualPlace: string | null = null;
                 let note = "";
 
-                // 零成本正则紧急预警检测：拒签 / 补件 / 待付款
-                const alertHaystack = `${subject}\n${snippet}`;
-                let urgentAlert = "";
-                if (/refused|rejected|refusal|拒签/i.test(alertHaystack)) {
-                    urgentAlert = "疑似拒签";
-                } else if (/additional\s+document|missing\s+document|补件|补充材料/i.test(alertHaystack)) {
-                    urgentAlert = "需补件";
-                } else if (/payment\s+required|unpaid|pay.*fee|待付款|未支付/i.test(alertHaystack)) {
-                    urgentAlert = "待付款";
-                }
-
                 // 规则优先：标准 TLS / VFS 预约确认邮件 0ms 提取日期时间与城市，不受 LLM 波动或 token 限制影响
                 const isApptConfirm = /appointment.*confirmed|appointment confirmation/i.test(subject) && !/payment required/i.test(subject);
+
+                // 零成本正则紧急预警检测：拒签 / 补件 / 待付款（仅匹配邮件标题，避免预约确认信正文模板误报「需补件」）
+                let urgentAlert = "";
+                if (!isApptConfirm) {
+                    if (/refused|rejected|refusal|拒签/i.test(subject)) {
+                        urgentAlert = "疑似拒签";
+                    } else if (/additional\s+document|missing\s+document|补件|补充材料/i.test(subject)) {
+                        urgentAlert = "需补件";
+                    } else if (/payment\s+required|unpaid|within 6 hours|待付款|未支付/i.test(subject)) {
+                        urgentAlert = "待付款";
+                    }
+                }
                 if (isApptConfirm && snippet) {
                     const dm1 = snippet.match(/(\d{4}-\d{2}-\d{2}\s+\d{1,2}:\d{2})/);
                     const dm2 = snippet.match(/(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s+(\d{1,2}:\d{2})/);

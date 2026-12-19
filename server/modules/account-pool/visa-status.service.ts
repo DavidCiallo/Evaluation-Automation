@@ -458,14 +458,25 @@ export async function autoCompleteSubmittedAccounts(hours = 48): Promise<{
     order_ids: string[];
 }> {
     const orders = await orderRepo.find({}, { limit: 2000 });
+    const visagoOrderIds = new Set(
+        orders
+            .filter((o) => !o.cancelled_at && !o.delete_time && o.source === "visago")
+            .map((o) => o.id),
+    );
     const activeOrderIds = new Set(
         orders
             .filter((o) => !o.cancelled_at && !o.delete_time && !o.data?.standard?.stageWaivers?.completion)
             .map((o) => o.id),
     );
     const allAccounts = await accountRepo.find({}, { limit: 5000 });
+    // 仅对 VisaGo 来源或 VFS 平台订单执行「递签 48h 自动完结」；法签/TLS 有真实送馆与可取件邮件，不盲目 48h 完结
     const candidates = allAccounts.filter(
-        (a) => activeOrderIds.has(a.order_id) && !a.archived && !a.delete_time && a.visa_status !== "completed",
+        (a) =>
+            activeOrderIds.has(a.order_id) &&
+            !a.archived &&
+            !a.delete_time &&
+            a.visa_status !== "completed" &&
+            (visagoOrderIds.has(a.order_id) || (Array.isArray(a.platforms) && a.platforms.includes("vfs"))),
     );
 
     const now = Date.now();
