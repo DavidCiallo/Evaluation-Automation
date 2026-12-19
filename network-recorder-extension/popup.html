@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Network Request Recorder</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="container">
+    <header class="header">
+      <div class="title-wrap">
+        <span id="statusDot" class="dot"></span>
+        <h1>请求录制导出</h1>
+      </div>
+      <span id="timer" class="timer">00:00</span>
+    </header>
+
+    <section class="stats">
+      <div class="stat-card">
+        <div class="stat-label">已捕获请求</div>
+        <div id="requestCount" class="stat-value">0</div>
+      </div>
+      <div class="stat-card">
+        <div class="stat-label">监听标签页</div>
+        <div id="tabCount" class="stat-value">0</div>
+      </div>
+    </section>
+
+    <section class="options">
+      <label class="field">
+        <span>录制范围</span>
+        <select id="scopeSelect">
+          <option value="active">当前标签页</option>
+          <option value="all">所有网页标签页</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>请求过滤</span>
+        <select id="filterSelect">
+          <option value="all">全部请求（含静态资源）</option>
+          <option value="xhr_fetch">仅 Fetch / XHR 接口</option>
+        </select>
+      </label>
+
+      <label class="field">
+        <span>导出格式</span>
+        <select id="formatSelect">
+          <option value="json">JSON（含请求体与响应体）</option>
+          <option value="har">HAR 1.2（可导入 DevTools）</option>
+        </select>
+      </label>
+    </section>
+
+    <button id="toggleBtn" class="btn btn-start" type="button">
+      开始录制
+    </button>
+
+    <div id="messageBox" class="message hidden"></div>
+
+    <section id="recentSection" class="recent hidden">
+      <div class="recent-title">最近捕获</div>
+      <ul id="recentList" class="recent-list"></ul>
+    </section>
+  </div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
