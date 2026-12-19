@@ -378,7 +378,7 @@ export function DashboardPage() {
                                     className="hover:bg-accent flex items-center gap-2.5 rounded-md border px-3 py-2 text-sm transition-colors"
                                 >
                                     <span className="inline-flex shrink-0 items-center rounded-full bg-amber-100/80 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-zinc-800 dark:text-amber-300">
-                                        滞留 {item.dwell_hours}h
+                                        滞留 {item.dwell_hours > 48 ? `${Math.floor(item.dwell_hours / 24)} 天` : `${item.dwell_hours} 小时`}
                                     </span>
                                     <div className="min-w-0 flex-1">
                                         <p className="truncate font-medium">{item.order_name || item.order_id}</p>

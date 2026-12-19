@@ -522,12 +522,21 @@ export async function getOpsDigest(): Promise<OpsDigestResult> {
     urgent_appointments.sort((a, b) => a.days_left - b.days_left);
     stalled_orders.sort((a, b) => b.dwell_hours - a.dwell_hours);
     rawVisaAlerts.sort((a, b) => b.alert_time - a.alert_time);
+    // Several accounts on an order can report the same alert. Keep the newest
+    // copy for the dashboard while preserving distinct alerts on the order.
+    const seenVisaAlerts = new Set<string>();
+    const visaAlerts = rawVisaAlerts.filter(({ order_id, visa_alert }) => {
+        const key = JSON.stringify([order_id, visa_alert]);
+        if (seenVisaAlerts.has(key)) return false;
+        seenVisaAlerts.add(key);
+        return true;
+    });
 
      return {
         active_orders: activeCount,
         bottleneck_counts,
         urgent_appointments: urgent_appointments.slice(0, 15),
-        visa_alerts: rawVisaAlerts.slice(0, 15).map(({ alert_time: _t, ...rest }) => rest),
+        visa_alerts: visaAlerts.slice(0, 15).map(({ alert_time: _t, ...rest }) => rest),
         stalled_orders: stalled_orders.slice(0, 15),
         done_events_24h: doneEvents,
         failed_events_24h: failedEvents,
