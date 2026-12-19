@@ -250,9 +250,13 @@ export function OrdersPage() {
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [page, status, view, agents, visaTypes, stages, urgentOnly, submittedCustomer])
 
+    const selectionScope = JSON.stringify([status, agents, visaTypes, stages, urgentOnly, submittedCustomer])
+    const previousSelectionScope = useRef(selectionScope)
     useEffect(() => {
+        if (previousSelectionScope.current === selectionScope) return
+        previousSelectionScope.current = selectionScope
         setSelectedIds(new Set())
-    }, [status, agents, visaTypes, stages, urgentOnly, submittedCustomer])
+    }, [selectionScope])
 
     const search = () => {
         const next = customer.trim()

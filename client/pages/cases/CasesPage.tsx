@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useNavigate } from "react-router-dom"
 import { Filter, Inbox, MessagesSquare, Plus, Trash2 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -13,6 +13,7 @@ import { Textarea } from "@/client/components/ui/textarea"
 import { Label } from "@/client/components/ui/label"
 import { caseApi, workbenchApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
+import { useWorkspaceTabIsActive } from "@/client/components/admin/workspace-tabs"
 import type { CaseDTO } from "../../../shared/modules/case/case.entity"
 import { AGENT_OPTIONS } from "../../../shared/modules/case/case.entity"
 import { CASE_STATUS_LABEL } from "../../../shared/modules/case/case.entity"
@@ -64,6 +65,8 @@ export function CasesPage() {
     const [pickKind, setPickKind] = useState<"all" | "group" | "single">("all")
     const [pickingId, setPickingId] = useState("")
     const navigate = useNavigate()
+    const tabActive = useWorkspaceTabIsActive()
+    const listRequest = useRef(0)
 
     const openPick = async () => {
         setPickOpen(true)
@@ -90,10 +93,12 @@ export function CasesPage() {
         setPickingId(chat.id)
         try {
             const res: any = await caseApi.createFromChat({ chat_id: chat.id, auth })
+            if (res?.success === false) throw new Error(res.message || "创建工单失败")
             const created = res?.data?.case as CaseDTO
             toast.success(`已按「${chat.name || "未命名会话"}」建单`)
             setPickOpen(false)
-            if (created?.id) navigate(`/cases/${created.id}`)
+            if (created?.id && tabActive.current) navigate(`/cases/${created.id}`)
+            else if (tabActive.current) await load()
         } catch (e: any) {
             toast.error(e?.message || "开单失败")
         } finally {
@@ -118,14 +123,15 @@ export function CasesPage() {
                 agent_ids: newAgents,
                 auth,
             })
+            if (res?.success === false) throw new Error(res.message || "创建工单失败")
             const created = res?.data?.case as CaseDTO
             toast.success("工单已创建")
             setCreateOpen(false)
             setNewTitle("")
             setNewCustomers("")
             setNewAgents([])
-            if (created?.id) navigate(`/cases/${created.id}`)
-            else await load()
+            if (created?.id && tabActive.current) navigate(`/cases/${created.id}`)
+            else if (tabActive.current) await load()
         } catch (e: any) {
             toast.error(e?.message || "创建失败")
         } finally {
@@ -134,15 +140,18 @@ export function CasesPage() {
     }
 
     const load = async () => {
+        const request = ++listRequest.current
         setLoading(true)
         try {
             const res: any = await caseApi.list({ status, auth })
+            if (request !== listRequest.current) return
+            if (res?.success === false) throw new Error(res.message || "加载工单失败")
             setCases((res?.data?.list as CaseDTO[]) || [])
             setTotal(res?.data?.total || 0)
         } catch (e: any) {
-            toast.error(`加载失败: ${e?.message || ""}`)
+            if (request === listRequest.current) toast.error(`加载失败: ${e?.message || ""}`)
         } finally {
-            setLoading(false)
+            if (request === listRequest.current) setLoading(false)
         }
     }
 
@@ -158,7 +167,8 @@ export function CasesPage() {
     }
 
     useEffect(() => {
-        load()
+        void load()
+        return () => { listRequest.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [status])
 

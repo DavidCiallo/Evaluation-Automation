@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
+import { useWorkspaceTabTitle } from "@/client/components/admin/workspace-tabs"
 import { Link, useParams } from "react-router-dom"
 import { AlertTriangle, ArrowLeft, ArrowRight, Check, Copy, Link2, Merge, MessageSquare, RefreshCw, Sparkles, Users, MessageCircle, Zap } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -65,30 +66,33 @@ function StageNote({
     order: OrderDTO
     stage: string
     auth: string
-    reload: () => void
+    reload: () => void | Promise<void>
 }) {
     const current = String(((order.data?.standard as any)?.stageNotes || {})[stage] || "")
-    const [value, setValue] = useState(current)
+    const [draft, setDraft] = useState<string | null>(null)
     const [saving, setSaving] = useState(false)
-
-    useEffect(() => {
-        setValue(current)
-    }, [current])
+    const value = draft ?? current
 
     const save = async () => {
-        const next = value.trim()
-        if (next === current) return
+        if (draft === null || saving) return
+        const next = draft.trim()
+        if (next === current) {
+            setDraft(null)
+            return
+        }
         setSaving(true)
         try {
-            await orderApi.pluginAction({
+            const res = await orderApi.pluginAction({
                 id: order.id,
                 plugin_id: "standard",
                 action: "save-stage-note",
                 payload: { stage, content: next },
                 auth,
             })
+            if (res?.success === false) throw new Error(res.message || "备注保存失败")
+            await reload()
+            setDraft((previous) => previous === draft ? null : previous)
             toast.success(`${STAGE_NOTE_LABEL[stage] || stage}备注已保存`)
-            reload()
         } catch (e: any) {
             toast.error(`备注保存失败: ${e?.message || ""}`)
         } finally {
@@ -106,7 +110,7 @@ function StageNote({
                 className="border-input bg-background min-h-[52px] w-full resize-y rounded-md border px-2 py-1.5 text-xs"
                 placeholder="例如：表单里的姓名已更正过；这个账号要先激活邮箱；行程避开红眼航班…（失焦即保存）"
                 value={value}
-                onChange={(e) => setValue(e.target.value)}
+                onChange={(e) => setDraft(e.target.value)}
                 onBlur={save}
             />
         </div>
@@ -141,6 +145,8 @@ export function OrderDetailPage() {
     const params = useParams()
     const auth = getAuth()
     const [order, setOrder] = useState<OrderDTO | null>(null)
+    const stageIdPrefix = useId()
+    useWorkspaceTabTitle(order?.order_name || order?.customer_name)
     const [accountRefreshKey, setAccountRefreshKey] = useState(0)
     const [relatedChats, setRelatedChats] = useState<RelatedChat[]>([])
     const [activeChatId, setActiveChatId] = useState<string | null>(null)
@@ -261,17 +267,24 @@ export function OrderDetailPage() {
         }
     }
 
+    const orderRequest = useRef(0)
+    const poolRequest = useRef(0)
+
     const load = async (opts: { silent?: boolean } = {}) => {
         if (!params.id) return
+        const request = ++orderRequest.current
         // 已经有数据时默认静默刷新：整页变骨架屏会丢失滚动位置，改完一个字段就被拽回顶部
         const silent = opts.silent ?? !!order
         if (!silent) setLoading(true)
         try {
             const res: any = await orderApi.detail({ id: params.id, auth })
+            if (request !== orderRequest.current) return
+            if (res?.success === false) throw new Error(res.message || "订单加载失败")
             const d = res?.data
             if (d?.order) {
                 setOrder(d.order)
                 const chatsRes: any = await orderApi.relatedChats({ id: d.order.id, auth })
+                if (request !== orderRequest.current) return
                 const chats = (chatsRes?.data?.chats as RelatedChat[]) || []
                 setRelatedChats(chats)
                 // 静默刷新不动聊天面板，否则每次保存都会跳回第一个会话
@@ -281,9 +294,9 @@ export function OrderDetailPage() {
                 }
             }
         } catch (e: any) {
-            toast.error(`加载失败: ${e?.message || ""}`)
+            if (request === orderRequest.current) toast.error(`加载失败: ${e?.message || ""}`)
         } finally {
-            if (!silent) setLoading(false)
+            if (request === orderRequest.current) setLoading(false)
         }
     }
 
@@ -340,9 +353,10 @@ export function OrderDetailPage() {
     }, [params.id])
 
     const loadPoolAccounts = async (orderId: string) => {
+        const request = ++poolRequest.current
         try {
             const res: any = await accountPoolApi.list({ order_id: orderId, auth })
-            setPoolAccounts((res?.data?.list as PoolAccountDTO[]) || [])
+            if (request === poolRequest.current && res?.success !== false) setPoolAccounts((res?.data?.list as PoolAccountDTO[]) || [])
         } catch {
             /* 账号预警拉取失败时不阻塞订单主视图 */
         }
@@ -355,11 +369,7 @@ export function OrderDetailPage() {
         }
         loadPoolAccounts(order.id)
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [order?.id, order?.version, poolAccounts])
-
-    useEffect(() => {
-        setAiFollowUp(null)
-    }, [order?.id])
+    }, [order?.id, order?.update_time, accountRefreshKey])
 
     useEffect(() => {
         if (!order?.id) {
@@ -566,8 +576,8 @@ export function OrderDetailPage() {
             completion: "visa_status",
         }
         const el =
-            document.getElementById(`stage-${normalized}`) ||
-            (fallbackMap[normalized] ? document.getElementById(`stage-${fallbackMap[normalized]}`) : null)
+            document.getElementById(`${stageIdPrefix}-stage-${normalized}`) ||
+            (fallbackMap[normalized] ? document.getElementById(`${stageIdPrefix}-stage-${fallbackMap[normalized]}`) : null)
         el?.scrollIntoView({ behavior: "smooth", block: "start" })
     }
 
@@ -946,13 +956,13 @@ export function OrderDetailPage() {
                 </Card>
             )}
 
-            <div id="stage-order_info" className="scroll-mt-4">
+            <div id={`${stageIdPrefix}-stage-order_info`} className="scroll-mt-4">
                 <OrderInfoCard order={order} auth={auth} reload={load} />
                 <StageNote order={order} stage="order_info" auth={auth} reload={load} />
             </div>
 
             <div className="space-y-4">
-                <div id="stage-form_collection" className="scroll-mt-4">
+                <div id={`${stageIdPrefix}-stage-form_collection`} className="scroll-mt-4">
                     <div className="grid items-stretch gap-4 lg:grid-cols-2">
                         <Card className="lg:col-span-1">
                             <CardHeader>
@@ -984,15 +994,15 @@ export function OrderDetailPage() {
                     <StageNote order={order} stage="form_collection" auth={auth} reload={load} />
                 </div>
 
-                <div id="stage-info_confirmation" className="scroll-mt-4">
+                <div id={`${stageIdPrefix}-stage-info_confirmation`} className="scroll-mt-4">
                     <ConfirmationCard orderId={order.id} reload={load} />
                     <StageNote order={order} stage="info_confirmation" auth={auth} reload={load} />
                 </div>
 
                 <CountryTracksCard order={order} auth={auth} reload={load} refreshKey={accountRefreshKey} />
 
-                <div id="stage-account_allocation" className="scroll-mt-4">
-                    <span id="stage-registration" className="scroll-mt-4" />
+                <div id={`${stageIdPrefix}-stage-account_allocation`} className="scroll-mt-4">
+                    <span id={`${stageIdPrefix}-stage-registration`} className="scroll-mt-4" />
                     <AccountPoolCard
                         orderId={order.id}
                         orderVersion={order.update_time ?? undefined}
@@ -1009,12 +1019,12 @@ export function OrderDetailPage() {
                     <StageNote order={order} stage="account_allocation" auth={auth} reload={load} />
                 </div>
 
-                <div id="stage-appointment" className="scroll-mt-4">
+                <div id={`${stageIdPrefix}-stage-appointment`} className="scroll-mt-4">
                     <AppointmentCard orderId={order.id} orderVersion={order.update_time ?? undefined} refreshKey={accountRefreshKey} reload={load} />
                     <StageNote order={order} stage="appointment" auth={auth} reload={load} />
                 </div>
 
-                <div id="stage-materials" className="scroll-mt-4">
+                <div id={`${stageIdPrefix}-stage-materials`} className="scroll-mt-4">
                     <MaterialsCard
                         order={order}
                         customers={(order.applicants_detail || []).map((a) => ({
@@ -1030,9 +1040,9 @@ export function OrderDetailPage() {
                     <StageNote order={order} stage="materials" auth={auth} reload={load} />
                 </div>
 
-                <div id="stage-visa_status" className="grid scroll-mt-4 items-stretch gap-4 lg:grid-cols-3">
+                <div id={`${stageIdPrefix}-stage-visa_status`} className="grid scroll-mt-4 items-stretch gap-4 lg:grid-cols-3">
                     <div className="lg:col-span-2">
-                        <span id="stage-completion" className="scroll-mt-4" />
+                        <span id={`${stageIdPrefix}-stage-completion`} className="scroll-mt-4" />
                         <VisaStatusCard orderId={order.id} orderVersion={order.version} reload={load} />
                         <StageNote order={order} stage="visa_status" auth={auth} reload={load} />
                     </div>

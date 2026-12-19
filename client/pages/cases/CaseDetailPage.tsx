@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { Link, useParams } from "react-router-dom"
 import { ArrowLeft, ArrowRight, Plus, RefreshCw, Trash2, Users } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
@@ -24,24 +24,36 @@ export function CaseDetailPage() {
     const [dirty, setDirty] = useState(false)
     const [newCustomer, setNewCustomer] = useState("")
 
-    const load = async () => {
+    const draftVersion = useRef(0)
+    const savedVersion = useRef(0)
+    const loadRequest = useRef(0)
+
+    const load = async (preserveDraft = false) => {
         if (!params.id) return
-        setLoading(true)
+        const request = ++loadRequest.current
+        if (!data) setLoading(true)
         try {
             const res: any = await caseApi.detail({ id: params.id, auth })
+            if (request !== loadRequest.current) return
+            if (res?.success === false) throw new Error(res.message || "工单读取失败")
             const c = res?.data?.case as CaseDTO
             setData(c || null)
-            setGroups(deepCopy(c?.split_plan || []))
-            setDirty(false)
+            if (!preserveDraft || draftVersion.current === savedVersion.current) {
+                setGroups(deepCopy(c?.split_plan || []))
+                savedVersion.current = draftVersion.current
+                setDirty(false)
+            }
         } catch (e: any) {
+            if (request !== loadRequest.current) return
             toast.error(`加载失败: ${e?.message || ""}`)
         } finally {
-            setLoading(false)
+            if (request === loadRequest.current) setLoading(false)
         }
     }
 
     useEffect(() => {
-        load()
+        void load(true)
+        return () => { loadRequest.current++ }
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [params.id])
 
@@ -56,6 +68,7 @@ export function CaseDetailPage() {
         customers.find((c) => c.wechat_id === wechatId)?.name || wechatId
 
     const mutate = (next: CaseSplitGroup[]) => {
+        draftVersion.current++
         setGroups(next)
         setDirty(true)
     }
@@ -102,9 +115,13 @@ export function CaseDetailPage() {
         if (!params.id) return
         setBusy(true)
         try {
-            await caseApi.saveSplitPlan({ id: params.id, groups, auth })
+            const version = draftVersion.current
+            const res = await caseApi.saveSplitPlan({ id: params.id, groups, auth })
+            if (res?.success === false) throw new Error(res.message || "保存失败")
+            savedVersion.current = version
+            if (draftVersion.current === version) setDirty(false)
             toast.success("拆分方案已保存")
-            await load()
+            await load(true)
         } catch (e: any) {
             toast.error(e?.message || "保存失败")
         } finally {
@@ -125,6 +142,7 @@ export function CaseDetailPage() {
         setBusy(true)
         try {
             const res: any = await caseApi.confirmSplit({ id: params.id, groups, auth })
+            if (res?.success === false) throw new Error(res.message || "确认失败")
             const c = res?.data?.case as CaseDTO
             toast.success(`已生成 ${c?.order_ids?.length || 0} 个订单`)
             await load()

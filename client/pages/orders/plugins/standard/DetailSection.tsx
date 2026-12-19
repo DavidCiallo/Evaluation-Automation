@@ -421,10 +421,8 @@ function MikeSubmitPicker({ open, onClose, order, auth, formKey, customerId, cus
 
     useEffect(() => {
         if (!open) return
+        let cancelled = false
         setLoading(true)
-        setMatches([])
-        setFallback(false)
-        setSelected("")
         orderApi.pluginAction({
             id: order.id,
             plugin_id: STANDARD_PLUGIN_ID,
@@ -433,14 +431,18 @@ function MikeSubmitPicker({ open, onClose, order, auth, formKey, customerId, cus
             auth,
         })
             .then((res: any) => {
+                if (cancelled || res?.success === false) return
                 const r = res?.data?.result || {}
-                setMatches(r.matches || [])
+                const results = (r.matches || []) as typeof matches
+                setMatches(results)
                 setFallback(!!r.fallback)
-                setSelected(r.suggested || r.matches?.[0]?.key || "")
+                setSelected((previous) => results.some((match) => match.key === previous)
+                    ? previous : r.suggested || results[0]?.key || "")
             })
             .catch(() => {})
-            .finally(() => setLoading(false))
-    }, [open, formKey, customerId]) // eslint-disable-line react-hooks/exhaustive-deps
+            .finally(() => { if (!cancelled) setLoading(false) })
+        return () => { cancelled = true }
+    }, [open, order.id, formKey, customerId, provider, auth]) // eslint-disable-line react-hooks/exhaustive-deps
 
     const confirm = async () => {
         setBusy(true)
