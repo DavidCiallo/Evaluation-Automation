@@ -52,7 +52,7 @@ function SidebarBody({ onNavigate, onClose }: { onNavigate?: () => void; onClose
     <>
       <div className="flex h-16 shrink-0 items-center gap-2 border-b px-3">
         <img src={logoUrl} alt="" className="size-7 shrink-0" aria-hidden="true" />
-        <span className="flex-1 whitespace-nowrap text-sm font-semibold tracking-tight">签证自动化中枢</span>
+        <span className="flex-1 whitespace-nowrap text-[17px] font-semibold tracking-tight">签证自动化中枢</span>
         {onClose && (
           <button type="button" autoFocus aria-label="关闭导航" onClick={onClose}
             className="hover:bg-sidebar-accent flex size-7 shrink-0 items-center justify-center rounded">
