@@ -47,26 +47,29 @@ export default function App() {
                     <Route path="/sign" element={<SignPage />} />
                     <Route path="/fill" element={<FillPage />} />
                     <Route element={<PrivateRoute />}>
-                        <Route element={<AdminLayout />}>
-                            <Route path="/" element={<Navigate to="/dashboard" replace />} />
-                            <Route path="/dashboard" element={<DashboardPage />} />
-                            <Route path="/workbench" element={<WorkbenchPage />} />
-                            <Route path="/workbench/:chatId" element={<WorkbenchPage />} />
-                            <Route path="/cases" element={<CasesPage />} />
-                            <Route path="/cases/:id" element={<CaseDetailPage />} />
-                            <Route path="/orders" element={<OrdersPage />} />
-                            <Route path="/orders/:id" element={<OrderDetailPage />} />
-                            <Route path="/contracts" element={<ContractsPage />} />
-                            <Route path="/surveys" element={<SurveysPage />} />
-                            <Route path="/customers" element={<CustomerPage />} />
-                            <Route path="/emails" element={<EmailsPage />} />
-            <Route path="/automation" element={<AutomationPage />} />
-                            <Route path="/jobs" element={<JobsPage />} />
-                            <Route path="/account" element={<AccountPage />} />
-                            <Route path="/statistics" element={<StatisticsPage />} />
-                            <Route path="/agent-config" element={<AgentConfigPage />} />
-                            <Route path="/settings" element={<SettingsPage />} />
-                        </Route>
+                        <Route path="/" element={<Navigate to="/dashboard" replace />} />
+                        <Route path="/*" element={
+                            <AdminLayout>
+                                <Route path="/dashboard" element={<DashboardPage />} />
+                                <Route path="/workbench" element={<WorkbenchPage />} />
+                                <Route path="/workbench/:chatId" element={<WorkbenchPage />} />
+                                <Route path="/cases" element={<CasesPage />} />
+                                <Route path="/cases/:id" element={<CaseDetailPage />} />
+                                <Route path="/orders" element={<OrdersPage />} />
+                                <Route path="/orders/:id" element={<OrderDetailPage />} />
+                                <Route path="/contracts" element={<ContractsPage />} />
+                                <Route path="/surveys" element={<SurveysPage />} />
+                                <Route path="/customers" element={<CustomerPage />} />
+                                <Route path="/emails" element={<EmailsPage />} />
+                                <Route path="/automation" element={<AutomationPage />} />
+                                <Route path="/jobs" element={<JobsPage />} />
+                                <Route path="/account" element={<AccountPage />} />
+                                <Route path="/statistics" element={<StatisticsPage />} />
+                                <Route path="/agent-config" element={<AgentConfigPage />} />
+                                <Route path="/settings" element={<SettingsPage />} />
+                                <Route path="*" element={<p className="text-muted-foreground">找不到这个页面。</p>} />
+                            </AdminLayout>
+                        } />
                     </Route>
                 </Routes>
             </Router>

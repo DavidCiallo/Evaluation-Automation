@@ -14,30 +14,29 @@ import {
   Bot,
   Mail,
   ListChecks,
+  X,
   type LucideIcon,
 } from "lucide-react"
 
 import { cn } from "@/client/lib/utils"
-import { Badge } from "@/client/components/ui/badge"
 import logoUrl from "@/client/assets/logo.svg"
 
 type NavItem = {
   title: string
   href: string
   icon: LucideIcon
-  badge?: string
 }
 
 const mainNav: NavItem[] = [
   { title: "总览仪表盘", href: "/dashboard", icon: LayoutDashboard },
-  { title: "客服工作台", href: "/workbench", icon: Headset, badge: "AI" },
+  { title: "客服工作台", href: "/workbench", icon: Headset },
   { title: "会话工单", href: "/cases", icon: Inbox },
   { title: "客户进程", href: "/orders", icon: ClipboardList },
   { title: "确认单管理", href: "/contracts", icon: FileCheck2 },
   { title: "表单管理", href: "/surveys", icon: FileSpreadsheet },
   { title: "自动化引擎", href: "/automation", icon: Zap },
   { title: "客户档案", href: "/customers", icon: IdCard },
-  { title: "邮件中心", href: "/emails", icon: Mail, badge: "AI" },
+  { title: "邮件中心", href: "/emails", icon: Mail },
   { title: "自动化任务", href: "/jobs", icon: ListChecks },
   { title: "客服账号", href: "/account", icon: Users },
 ]
@@ -48,12 +47,18 @@ const secondaryNav: NavItem[] = [
   { title: "系统配置", href: "/settings", icon: Settings },
 ]
 
-export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
+function SidebarBody({ onNavigate, onClose }: { onNavigate?: () => void; onClose?: () => void }) {
   return (
     <>
-      <div className="flex h-16 items-center gap-2 border-b px-6">
-        <img src={logoUrl} alt="" className="size-8" aria-hidden="true" />
-        <span className="text-lg font-semibold tracking-tight">签证自动化中枢</span>
+      <div className="flex h-16 shrink-0 items-center gap-2 border-b px-3">
+        <img src={logoUrl} alt="" className="size-7 shrink-0" aria-hidden="true" />
+        <span className="flex-1 whitespace-nowrap text-sm font-semibold tracking-tight">签证自动化中枢</span>
+        {onClose && (
+          <button type="button" autoFocus aria-label="关闭导航" onClick={onClose}
+            className="hover:bg-sidebar-accent flex size-7 shrink-0 items-center justify-center rounded">
+            <X className="size-4" aria-hidden="true" />
+          </button>
+        )}
       </div>
 
       <nav className="flex-1 space-y-1 overflow-y-auto p-3">
@@ -84,9 +89,28 @@ export function SidebarBody({ onNavigate }: { onNavigate?: () => void }) {
 
 export function DesktopSidebar() {
   return (
-    <aside className="bg-sidebar text-sidebar-foreground hidden h-screen w-60 shrink-0 flex-col border-r md:flex">
+    <aside className="bg-sidebar text-sidebar-foreground hidden h-screen w-48 shrink-0 flex-col border-r md:flex">
       <SidebarBody />
     </aside>
+  )
+}
+
+export function MobileSidebar({ onNavigate, onClose }: { onNavigate: () => void; onClose: () => void }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-[60] [--mobile-nav-width:min(13rem,85%)] md:hidden">
+      <button type="button" tabIndex={-1} aria-label="收起导航" onClick={onClose}
+        className="pointer-events-auto absolute inset-y-0 right-0 left-[var(--mobile-nav-width)] bg-black/40" />
+      <aside
+        id="mobile-navigation"
+        aria-label="移动导航"
+        className="bg-sidebar text-sidebar-foreground pointer-events-auto absolute inset-y-0 left-0 flex w-[var(--mobile-nav-width)] flex-col border-r shadow-lg"
+        onKeyDown={(event) => {
+          if (event.key === "Escape") onClose()
+        }}
+      >
+        <SidebarBody onNavigate={onNavigate} onClose={onClose} />
+      </aside>
+    </div>
   )
 }
 
@@ -113,11 +137,7 @@ function SidebarItem({
     >
       <Icon className="size-4" />
       <span className="flex-1">{item.title}</span>
-      {item.badge && (
-        <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-          {item.badge}
-        </Badge>
-      )}
+
     </NavLink>
   )
 }
