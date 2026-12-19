@@ -138,7 +138,7 @@ export const JsonlDriver: RepositoryDriver = {
         const limit = config?.limit;
         const offset = config?.offset || 0;
 
-        for await (const row of readLinesReverse(collection)) {
+        for await (const row of config?.oldestFirst ? readLines(collection) : readLinesReverse(collection)) {
             if (row.delete_time) continue;
             if (since && row.create_time < since) continue;
             if (where && !matches(row, where)) continue;

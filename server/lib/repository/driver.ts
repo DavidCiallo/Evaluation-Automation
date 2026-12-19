@@ -1,5 +1,5 @@
 export interface RepositoryDriver {
-    find(collection: string, where?: Record<string, any>, config?: { limit?: number; offset?: number; since?: number }): Promise<Record<string, any>[]>;
+    find(collection: string, where?: Record<string, any>, config?: { limit?: number; offset?: number; since?: number; oldestFirst?: boolean }): Promise<Record<string, any>[]>;
     findEach(collection: string, where: Record<string, any>, callback: (row: Record<string, any>) => void, config?: { limit?: number; since?: number }): Promise<number>;
     sum(collection: string, field: string, where?: Record<string, any>, since?: number): Promise<number>;
     findOne(collection: string, where: Record<string, any>, reverse?: boolean): Promise<Record<string, any> | null>;

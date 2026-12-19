@@ -40,7 +40,7 @@ class Repository<
         return Repository.instances.get(key);
     }
 
-    async find(where?: Record<string, any>, config?: { limit?: number; offset?: number; since?: number }): Promise<T[]> {
+    async find(where?: Record<string, any>, config?: { limit?: number; offset?: number; since?: number; oldestFirst?: boolean }): Promise<T[]> {
         return Repository.driver.find(this.collection, where, config) as Promise<T[]>;
     }
 

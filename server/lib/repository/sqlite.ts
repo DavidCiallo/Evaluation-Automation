@@ -195,7 +195,7 @@ export const SqliteDriver: RepositoryDriver = {
         const offset = config?.offset || 0;
 
         const { clause, params, fullyPushed } = buildSqlFilter(where, { includeDeleted: false, since });
-        let sql = `SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid DESC`;
+        let sql = `SELECT id, data, create_time, update_time, delete_time, rowid FROM "${name}"${clause} ORDER BY rowid ${config?.oldestFirst ? "ASC" : "DESC"}`;
 
         if (fullyPushed && limit !== undefined) {
             sql += ` LIMIT ? OFFSET ?`;
