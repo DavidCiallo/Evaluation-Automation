@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react"
+import type { ReactNode } from "react"
 import { Link } from "react-router-dom"
-import { AlertTriangle, Filter, Loader2, Users } from "lucide-react"
+import { AlertTriangle, Check, ChevronDown, Filter, ListChecks, Loader2, Users, X } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -11,6 +12,8 @@ import {
 import { Badge } from "@/client/components/ui/badge"
 import { Button } from "@/client/components/ui/button"
 import { Input } from "@/client/components/ui/input"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/client/components/ui/dropdown-menu"
+import { cn } from "@/client/lib/utils"
 import { Skeleton } from "@/client/components/ui/skeleton"
 import { orderApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
@@ -189,6 +192,41 @@ function MultiSelect({
     )
 }
 
+function OrderListItem({ order, selecting, selected, disabled, onSelect, className, children }: {
+    order: OrderDTO
+    selecting: boolean
+    selected: boolean
+    disabled: boolean
+    onSelect: (id: string) => void
+    className?: string
+    children: ReactNode
+}) {
+    if (!selecting) {
+        return <Link to={"/orders/" + order.id} className={className}>{children}</Link>
+    }
+
+    return (
+        <div className={cn("relative rounded-xl", className, selected && "ring-primary/60 ring-1")}>
+            {children}
+            <button
+                type="button"
+                aria-label={"选择订单 " + orderDisplayTitle(order)}
+                aria-pressed={selected}
+                disabled={disabled}
+                onClick={() => onSelect(order.id)}
+                className="focus-visible:ring-ring absolute inset-0 z-10 flex cursor-pointer items-start justify-end rounded-[inherit] p-3 text-left outline-none hover:bg-primary/5 focus-visible:ring-2 disabled:cursor-default"
+            >
+                <span aria-hidden="true" className={cn(
+                    "border-muted-foreground/40 bg-background flex size-5 items-center justify-center rounded-md border",
+                    selected && "border-primary bg-primary text-primary-foreground",
+                )}>
+                    {selected && <Check className="size-3.5" strokeWidth={2.5} />}
+                </span>
+            </button>
+        </div>
+    )
+}
+
 export function OrdersPage() {
     const auth = getAuth()
     const saved = useMemo(loadFilters, [])
@@ -207,6 +245,7 @@ export function OrdersPage() {
     const [loading, setLoading] = useState(true)
     const [view, setView] = useState<ViewMode>(saved.view)
     const [urgentOnly, setUrgentOnly] = useState(false)
+    const [selecting, setSelecting] = useState(false)
     const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
     const [batchRunning, setBatchRunning] = useState<BatchActionKey | null>(null)
     const needsStages = view !== "card" || urgentOnly
@@ -276,7 +315,10 @@ export function OrdersPage() {
     const stageOptions = useMemo(() => ORDER_STAGES.map((s) => ({ value: s.id, label: s.label })), [])
     const clientPlugins = useMemo(() => getEnabledClientOrderPlugins(), [])
     const displayedOrders = orders
-    const offPageSelected = selectedIds.size - orders.filter((order) => selectedIds.has(order.id)).length
+    const selectedOnPage = displayedOrders.filter((order) => selectedIds.has(order.id)).length
+    const offPageSelected = selectedIds.size - selectedOnPage
+    const pageSelected = displayedOrders.length > 0 && selectedOnPage === displayedOrders.length
+    const selectionDisabled = loading || batchRunning !== null
     const timeScale = useMemo(() => timeScaleMsPerPercent(displayedOrders), [displayedOrders])
     const bottleneckCounts = useMemo(() => {
         const counts: Record<string, number> = {}
@@ -297,15 +339,21 @@ export function OrdersPage() {
         })
     }
 
-    const selectAllOnPage = () => {
+    const togglePageSelection = () => {
         setSelectedIds((prev) => {
             const next = new Set(prev)
-            for (const o of displayedOrders) next.add(o.id)
+            for (const order of displayedOrders) {
+                if (pageSelected) next.delete(order.id)
+                else next.add(order.id)
+            }
             return next
         })
     }
 
-    const clearSelection = () => setSelectedIds(new Set())
+    const toggleSelectionMode = () => {
+        if (selecting) setSelectedIds(new Set())
+        setSelecting(!selecting)
+    }
 
     const runBatchAction = async (action: BatchActionKey, label: string) => {
         const ids = [...selectedIds]
@@ -415,46 +463,141 @@ export function OrdersPage() {
                                 查询
                             </Button>
                         </div>
-                        <MultiSelect
-                            label="客服"
-                            options={AGENT_OPTIONS}
-                            selected={agents}
-                            onChange={(v) => {
-                                setAgents(v)
-                                setPage(1)
-                            }}
-                        />
-                        <MultiSelect
-                            label="订单类型"
-                            options={typeOptions}
-                            selected={visaTypes}
-                            onChange={(v) => {
-                                setVisaTypes(v)
-                                setPage(1)
-                            }}
-                        />
-                        <MultiSelect
-                            label="当前阶段"
-                            options={stageOptions}
-                            selected={stages}
-                            onChange={(v) => {
-                                setStages(v)
-                                setPage(1)
-                            }}
-                        />
-                        <div className="flex overflow-hidden rounded-md border">
-                            {VIEW_TABS.map((v) => (
-                                <button
-                                    key={v.key}
-                                    type="button"
-                                    title={v.hint}
-                                    className={`px-2.5 py-1 text-xs transition ${view === v.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}
-                                    onClick={() => setView(v.key as ViewMode)}
-                                >
-                                    {v.label}
-                                </button>
-                            ))}
+                        <Button
+                            type="button"
+                            variant={selecting ? "secondary" : "outline"}
+                            size="sm"
+                            aria-pressed={selecting}
+                            disabled={batchRunning !== null}
+                            className="w-28 shrink-0"
+                            onClick={toggleSelectionMode}
+                        >
+                            {selecting ? <X className="size-4" /> : <ListChecks className="size-4" />}
+                            {selecting ? "退出批量选择" : "批量选择"}
+                        </Button>
+                    </div>
+
+                    <div className="@container/order-actions grid min-w-0">
+                        <div
+                            inert={selecting}
+                            className={cn("col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-2", selecting && "invisible")}
+                        >
+                            <MultiSelect
+                                label="客服"
+                                options={AGENT_OPTIONS}
+                                selected={agents}
+                                onChange={(v) => {
+                                    setAgents(v)
+                                    setPage(1)
+                                }}
+                            />
+                            <MultiSelect
+                                label="订单类型"
+                                options={typeOptions}
+                                selected={visaTypes}
+                                onChange={(v) => {
+                                    setVisaTypes(v)
+                                    setPage(1)
+                                }}
+                            />
+                            <MultiSelect
+                                label="当前阶段"
+                                options={stageOptions}
+                                selected={stages}
+                                onChange={(v) => {
+                                    setStages(v)
+                                    setPage(1)
+                                }}
+                            />
+                            <div className="flex overflow-hidden rounded-md border">
+                                {VIEW_TABS.map((v) => (
+                                    <button
+                                        key={v.key}
+                                        type="button"
+                                        title={v.hint}
+                                        className={`px-2.5 py-1 text-xs transition ${view === v.key ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-muted"}`}
+                                        onClick={() => setView(v.key as ViewMode)}
+                                    >
+                                        {v.label}
+                                    </button>
+                                ))}
+                            </div>
                         </div>
+                        <section
+                            aria-label="批量操作"
+                            inert={!selecting}
+                            className={cn(
+                                "col-start-1 row-start-1 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1.5",
+                                !selecting && "invisible",
+                            )}
+                        >
+                            <span
+                                role="status"
+                                className="bg-primary/10 text-primary flex h-8 w-20 shrink-0 items-center justify-center rounded-md px-1 text-xs font-semibold whitespace-nowrap tabular-nums"
+                                title={offPageSelected > 0 ? "其中 " + offPageSelected + " 单在其他页" : undefined}
+                            >
+                                已选 {selectedIds.size} 单
+                                {offPageSelected > 0 && <span className="sr-only">，其中 {offPageSelected} 单在其他页</span>}
+                            </span>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                aria-pressed={pageSelected}
+                                className="h-8 w-20 shrink-0 text-xs"
+                                disabled={selectionDisabled || displayedOrders.length === 0}
+                                onClick={togglePageSelection}
+                            >
+                                {pageSelected ? "取消本页全选" : "全选本页"}
+                            </Button>
+                            <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-8 shrink-0 text-xs"
+                                disabled={!selectedIds.size || batchRunning !== null}
+                                onClick={() => setSelectedIds(new Set())}
+                            >
+                                清空
+                            </Button>
+                            <div className="ml-auto hidden items-center gap-1.5 @[49rem]/order-actions:flex">
+                                {BATCH_ACTIONS.map(({ key, label }) => (
+                                    <Button
+                                        key={key}
+                                        type="button"
+                                        variant="secondary"
+                                        size="sm"
+                                        className="relative h-8 shrink-0 text-xs"
+                                        disabled={!selectedIds.size || selectionDisabled}
+                                        aria-busy={batchRunning === key}
+                                        onClick={() => void runBatchAction(key, label)}
+                                    >
+                                        <span className={cn(batchRunning === key && "invisible")}>{label}</span>
+                                        {batchRunning === key && <Loader2 className="absolute size-4 animate-spin" />}
+                                    </Button>
+                                ))}
+                            </div>
+                            <div className="ml-auto shrink-0 @[49rem]/order-actions:hidden">
+                                <DropdownMenu>
+                                    <DropdownMenuTrigger asChild>
+                                        <Button type="button" size="sm" className="relative h-8 text-xs"
+                                            aria-busy={batchRunning !== null} disabled={!selectedIds.size || selectionDisabled}>
+                                            <span className={cn("flex items-center gap-1.5", batchRunning && "invisible")}>
+                                                批量操作 <ChevronDown className="size-3.5" />
+                                            </span>
+                                            {batchRunning && <Loader2 className="absolute size-4 animate-spin" />}
+                                        </Button>
+                                    </DropdownMenuTrigger>
+                                    <DropdownMenuContent align="end" className="min-w-40">
+                                        {BATCH_ACTIONS.map(({ key, label }) => (
+                                            <DropdownMenuItem key={key} onSelect={() => void runBatchAction(key, label)}>
+                                                {label}
+                                            </DropdownMenuItem>
+                                        ))}
+                                    </DropdownMenuContent>
+                                </DropdownMenu>
+                            </div>
+                        </section>
                     </div>
                 </CardHeader>
                 <CardContent>
@@ -481,30 +624,19 @@ export function OrdersPage() {
                                 const urgency = orderUrgency(o)
                                 const selected = selectedIds.has(o.id)
                                 return (
-                                <Link
+                                <OrderListItem
                                     key={o.id}
-                                    to={`/orders/${o.id}`}
+                                    order={o}
+                                    selecting={selecting}
+                                    selected={selected}
+                                    disabled={selectionDisabled}
+                                    onSelect={toggleSelect}
                                     className={`hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30 ${
                                         selected ? "border-primary bg-primary/5" : ""
                                     }`}
                                 >
-                                    <div className="mb-3 flex items-center gap-2">
-                                        <span
-                                            className="inline-flex shrink-0 items-center p-0.5"
-                                            onClick={(e) => {
-                                                e.preventDefault()
-                                                e.stopPropagation()
-                                                toggleSelect(o.id)
-                                            }}
-                                        >
-                                            <input
-                                                type="checkbox"
-                                                aria-label={`选择订单 ${orderDisplayTitle(o)}`}
-                                                className="accent-primary size-4 cursor-pointer"
-                                                checked={selected}
-                                                onChange={() => {}}
-                                            />
-                                        </span>
+                                    <div className={cn("mb-3 flex flex-wrap items-center gap-2", selecting && "pr-8")}>
+
                                         <span className="truncate text-base font-medium">
                                             {orderDisplayTitle(o)}
                                         </span>
@@ -540,7 +672,7 @@ export function OrdersPage() {
                                         </span>
                                     </div>
                                     <OrderStageBar stages={o.stages} current={o.current_stage} compact stoppedAt={o.cancelled_at ? o.current_stage : null} />
-                                </Link>
+                                </OrderListItem>
                                 )
                             })}
                         </div>
@@ -553,30 +685,19 @@ export function OrdersPage() {
                                 const urgency = orderUrgency(o)
                                 const selected = selectedIds.has(o.id)
                                 return (
-                                <Link
+                                <OrderListItem
                                     key={o.id}
-                                    to={`/orders/${o.id}`}
+                                    order={o}
+                                    selecting={selecting}
+                                    selected={selected}
+                                    disabled={selectionDisabled}
+                                    onSelect={toggleSelect}
                                     className={`hover:border-primary/40 block rounded-md border px-3 py-3.5 transition hover:bg-muted/30 ${
                                         selected ? "border-primary bg-primary/5" : ""
                                     }`}
                                 >
-                                    <div className="mb-3 flex items-center gap-2">
-                                        <span
-                                            className="inline-flex shrink-0 items-center p-0.5"
-                                            onClick={(e) => {
-                                                e.preventDefault()
-                                                e.stopPropagation()
-                                                toggleSelect(o.id)
-                                            }}
-                                        >
-                                            <input
-                                                type="checkbox"
-                                                aria-label={`选择订单 ${orderDisplayTitle(o)}`}
-                                                className="accent-primary size-4 cursor-pointer"
-                                                checked={selected}
-                                                onChange={() => {}}
-                                            />
-                                        </span>
+                                    <div className={cn("mb-3 flex flex-wrap items-center gap-2", selecting && "pr-8")}>
+
                                         <span className="truncate text-base font-medium">
                                             {orderDisplayTitle(o)}
                                         </span>
@@ -611,7 +732,7 @@ export function OrdersPage() {
                                         stoppedAt={o.cancelled_at ? o.current_stage : null}
                                         timeScale={timeScale}
                                     />
-                                </Link>
+                                </OrderListItem>
                                 )
                             })}
                         </div>
@@ -625,31 +746,16 @@ export function OrdersPage() {
                                 const urgency = orderUrgency(o)
                                 const selected = selectedIds.has(o.id)
                                 return (
-                                <Link key={o.id} to={`/orders/${o.id}`}>
+                                <OrderListItem key={o.id} order={o} selecting={selecting} selected={selected} disabled={selectionDisabled} onSelect={toggleSelect}>
                                     <Card
                                         className={`hover:border-primary/50 hover:shadow-md h-full cursor-pointer transition ${
-                                            selected ? "border-primary ring-primary/30 ring-1" : ""
+                                            selected ? "border-primary/50 bg-primary/5" : ""
                                         }`}
                                     >
                                         <CardHeader className="pb-2">
-                                            <div className="flex items-start justify-between gap-2">
+                                            <div className={cn("flex items-start justify-between gap-2", selecting && "pr-7")}>
                                                 <div className="flex min-w-0 items-start gap-2">
-                                                    <span
-                                                        className="mt-0.5 inline-flex shrink-0 items-center p-0.5"
-                                                        onClick={(e) => {
-                                                            e.preventDefault()
-                                                            e.stopPropagation()
-                                                            toggleSelect(o.id)
-                                                        }}
-                                                    >
-                                                        <input
-                                                            type="checkbox"
-                                                            aria-label={`选择订单 ${orderDisplayTitle(o)}`}
-                                                            className="accent-primary size-4 cursor-pointer"
-                                                            checked={selected}
-                                                            onChange={() => {}}
-                                                        />
-                                                    </span>
+
                                                     <div className="min-w-0">
                                                         <div className="truncate font-semibold">
                                                             {orderDisplayTitle(o)}
@@ -722,7 +828,7 @@ export function OrdersPage() {
                                             </div>
                                         </CardContent>
                                     </Card>
-                                </Link>
+                                </OrderListItem>
                                 )
                             })}
                         </div>
@@ -746,51 +852,6 @@ export function OrdersPage() {
                     </div>
                 </CardContent>
             </Card>
-
-            {selectedIds.size > 0 && (
-                <div className="bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur">
-                    <div className="flex flex-wrap items-center gap-2 text-sm">
-                        <span className="font-medium">已选 {selectedIds.size} 单</span>
-                        {offPageSelected > 0 && <span className="text-muted-foreground">其中 {offPageSelected} 单在其他页</span>}
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            className="h-7 px-2 text-xs"
-                            disabled={batchRunning !== null || displayedOrders.length === 0}
-                            onClick={selectAllOnPage}
-                        >
-                            全选本页
-                        </Button>
-                        <Button
-                            variant="ghost"
-                            size="sm"
-                            className="text-muted-foreground h-7 px-2 text-xs"
-                            disabled={batchRunning !== null}
-                            onClick={clearSelection}
-                        >
-                            清空
-                        </Button>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                        {BATCH_ACTIONS.map((btn) => {
-                            const isRunning = batchRunning === btn.key
-                            return (
-                                <Button
-                                    key={btn.key}
-                                    size="sm"
-                                    variant="secondary"
-                                    disabled={batchRunning !== null}
-                                    onClick={() => runBatchAction(btn.key, btn.label)}
-                                >
-                                    {isRunning && <Loader2 className="mr-1.5 size-3.5 animate-spin" />}
-                                    {btn.label}
-                                </Button>
-                            )
-                        })}
-                    </div>
-                </div>
-            )}
         </div>
     )
 }
-
