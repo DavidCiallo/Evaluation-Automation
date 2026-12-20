@@ -234,7 +234,7 @@ export function CustomerPage() {
 
     return (
         <div className="space-y-6">
-            <div className="flex items-center justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                     <h2 className="text-xl font-semibold">客户档案</h2>
                     <p className="text-muted-foreground text-xs">跨订单复用 · 建档后可预填客户资料</p>
@@ -250,13 +250,13 @@ export function CustomerPage() {
                     <CardDescription>按姓名 / 手机号 / 护照号 / 邮箱检索</CardDescription>
                     <div className="flex gap-2 pt-2">
                         <Input
-                            className="max-w-sm"
+                            className="min-w-0 flex-1 sm:max-w-sm"
                             placeholder="输入关键字检索…"
                             value={keyword}
                             onChange={(e) => setKeyword(e.target.value)}
                             onKeyDown={(e) => { if (e.key === "Enter") doSearch() }}
                         />
-                        <Button variant="secondary" size="icon" onClick={doSearch}>
+                        <Button variant="secondary" size="icon" aria-label="搜索客户" onClick={doSearch}>
                             <Search className="size-4" />
                         </Button>
                     </div>
@@ -267,6 +267,30 @@ export function CustomerPage() {
                     ) : list.length === 0 ? (
                         <p className="text-muted-foreground text-sm">暂无客户档案</p>
                     ) : (
+                        <>
+                        <ul className="space-y-2 md:hidden">
+                            {list.map((customer) => (
+                                <li key={customer.id} className="rounded-md border px-3 py-2.5">
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                        <span className="min-w-0 break-words font-medium">{customer.name}</span>
+                                        {customer.source === "wecom" && <Badge variant="secondary">企微</Badge>}
+                                    </div>
+                                    <dl className="text-muted-foreground mt-1 grid grid-cols-[auto_minmax(0,1fr)] gap-x-2 gap-y-1 text-xs">
+                                        <dt>手机号</dt><dd className="break-all">{customer.phone || "—"}</dd>
+                                        <dt>护照号</dt><dd className="break-all">{customer.passport_no || "—"}</dd>
+                                        <dt>邮箱</dt><dd className="break-all">{customer.email || "—"}</dd>
+                                        {customer.remark && <><dt>备注</dt><dd className="break-words">{customer.remark}</dd></>}
+                                    </dl>
+                                    <div className="mt-2 flex flex-wrap gap-1">
+                                        <Button variant="outline" size="sm" onClick={() => openFiles(customer)}>文件</Button>
+                                        <Button variant="outline" size="sm" onClick={() => openEdit(customer)}>编辑</Button>
+                                        <Button variant="ghost" size="sm" className="text-destructive"
+                                            onClick={() => onDelete(customer)}>删除</Button>
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                        <div className="hidden md:block">
                         <Table>
                             <TableHeader>
                                 <TableRow>
@@ -310,6 +334,8 @@ export function CustomerPage() {
                                 ))}
                             </TableBody>
                         </Table>
+                        </div>
+                        </>
                     )}
                     <p className="text-muted-foreground mt-2 text-xs">共 {total} 位客户</p>
                 </CardContent>
@@ -322,8 +348,8 @@ export function CustomerPage() {
                             订单里新增客户时可选择该档案自动填入资料。
                         </DialogDescription>
                     </DialogHeader>
-                    <div className="grid grid-cols-2 gap-3">
-                        <div className="col-span-2">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div className="sm:col-span-2">
                             <Label className="text-xs">姓名 *</Label>
                             <Input value={form.name || ""} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="客户姓名" />
                         </div>
@@ -351,7 +377,7 @@ export function CustomerPage() {
                             <Label className="text-xs">护照有效期</Label>
                             <Input value={form.passport_expiry || ""} onChange={(e) => setForm({ ...form, passport_expiry: e.target.value })} placeholder="YYYY-MM-DD" />
                         </div>
-                        <div className="col-span-2">
+                        <div className="sm:col-span-2">
                             <Label className="text-xs">备注</Label>
                             <Input value={form.remark || ""} onChange={(e) => setForm({ ...form, remark: e.target.value })} placeholder="拒签史 / 加急需求等" />
                         </div>

@@ -138,7 +138,7 @@ export function ExemptionEditor() {
         if (config) return
         ;(async () => {
             const res: any = await exemptionApi.get({ auth })
-            if (res?.success && res.data) applyResult(res.data)
+            if (res?.success && Array.isArray(res.data?.rules) && Array.isArray(res.data?.chats) && Array.isArray(res.data?.customers)) applyResult(res.data)
             setLoading(false)
         })()
         // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -313,7 +313,7 @@ export function ExemptionEditor() {
                             !rule.regex.trim()
                         return (
                             <div key={rule.id} className="space-y-2 rounded-md border p-3">
-                                <div className="flex items-center gap-2">
+                                <div className="flex flex-wrap items-center gap-2">
                                     <Input
                                         value={rule.name}
                                         placeholder="规则名称（如：客套确认）"

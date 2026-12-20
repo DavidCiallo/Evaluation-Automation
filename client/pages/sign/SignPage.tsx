@@ -297,7 +297,7 @@ export function SignPage() {
                     </Card>
                 ) : (
                     <div className="space-y-4">
-                        <div className="flex items-center justify-between gap-2 text-sm">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
                             <span>
                                 当前签署人：<span className="font-medium">{me.name}</span>
                                 <span className="text-muted-foreground ml-2 text-xs">
@@ -333,7 +333,7 @@ export function SignPage() {
                             </div>
                         )}
 
-                        <div className="flex gap-3">
+                        <div className="flex flex-col gap-2 sm:flex-row sm:gap-3">
                             <Button
                                 variant={choice === "ok" ? "default" : "outline"}
                                 className="flex-1"

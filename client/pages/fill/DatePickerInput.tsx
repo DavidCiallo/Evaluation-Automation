@@ -157,7 +157,7 @@ export function DatePickerInput({
             </div>
 
             {open && (
-                <div className="absolute top-full left-0 z-50 mt-1.5 w-[272px] rounded-md border border-[#E2DDD8] bg-white p-3 text-[#333333] shadow-lg">
+                <div className="absolute top-full left-0 z-50 mt-1.5 w-[272px] max-w-[calc(100vw_-_3rem)] rounded-md border border-[#E2DDD8] bg-white p-3 text-[#333333] shadow-lg">
                     <div className="mb-2.5 flex items-center justify-between gap-2 text-xs font-semibold">
                         <div className="flex items-center gap-1">
                             <button

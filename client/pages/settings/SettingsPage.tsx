@@ -90,7 +90,7 @@ export function SettingsPage() {
                     <CardDescription>主题偏好（仅本机生效）</CardDescription>
                 </CardHeader>
                 <CardContent>
-                    <div className="grid grid-cols-3 gap-3">
+                    <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
                         <ThemeOption label="浅色" icon={Sun} active={theme === "light"} onClick={() => setTheme("light")} />
                         <ThemeOption label="深色" icon={Moon} active={theme === "dark"} onClick={() => setTheme("dark")} />
                         <ThemeOption label="系统" icon={Monitor} active={theme === "system"} onClick={() => setTheme("system")} />
@@ -130,7 +130,7 @@ function ThemeOption({
         <button
             onClick={onClick}
             className={cn(
-                "flex flex-col items-center gap-2 rounded-lg border-2 p-4 text-sm font-medium transition-colors",
+                "flex flex-col items-center gap-2 rounded-lg border-2 p-2 text-xs sm:p-4 sm:text-sm font-medium transition-colors",
                 active
                     ? "border-primary bg-primary/5 text-primary"
                     : "border-border hover:border-primary/50 hover:bg-accent"
