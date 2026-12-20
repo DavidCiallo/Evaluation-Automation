@@ -148,7 +148,7 @@ export function ContractsPage() {
                                 确认单管理
                             </CardTitle>
                             <CardDescription>
-                                内置确认单中心（含订单自动签发与历史迁移数据），客户通过 /sign?id=... 页面直接确认
+                                查看签署进度，或复制确认链接发给客户
                             </CardDescription>
                         </div>
                         <div className="flex items-center gap-2">
@@ -184,13 +184,13 @@ export function ContractsPage() {
                                 {label}
                             </Button>
                         ))}
-                        <div className="ml-auto flex items-center gap-1.5">
+                        <div className="flex w-full min-w-0 items-center gap-1.5 sm:ml-auto sm:w-auto">
                             <Input
                                 value={search}
                                 onChange={(e) => setSearch(e.target.value)}
                                 onKeyDown={(e) => e.key === "Enter" && load(1)}
                                 placeholder="搜索标题 / 姓名 / 正文"
-                                className="h-8 w-56 text-xs"
+                                className="h-9 min-w-0 flex-1 text-base sm:h-8 sm:w-56 sm:text-xs"
                             />
                             <Button size="sm" variant="outline" className="h-8" onClick={() => load(1)}>
                                 <Search className="size-3.5" />
@@ -218,14 +218,14 @@ export function ContractsPage() {
                                     <button
                                         type="button"
                                         onClick={() => openDetail(c.id)}
-                                        className="hover:text-primary font-medium text-left hover:underline"
+                                        className="hover:text-primary min-w-0 flex-1 break-words text-left font-medium hover:underline sm:flex-none"
                                     >
                                         {c.title}
                                     </button>
                                     <span className="text-muted-foreground text-xs">
                                         已签 {c.signed}/{c.signer_total} · 创建于 {fmtTime(c.create_time)}
                                     </span>
-                                    <div className="ml-auto flex items-center gap-1">
+                                    <div className="flex w-full flex-wrap items-center gap-1 sm:ml-auto sm:w-auto">
                                         <Button
                                             size="sm"
                                             variant="ghost"
@@ -337,7 +337,7 @@ export function ContractsPage() {
                                 placeholder="例如：NoWorry签证信息确认 - 张三"
                             />
                         </div>
-                        <div className="grid grid-cols-3 gap-2">
+                        <div className="grid gap-2 sm:grid-cols-3">
                             <div className="col-span-2 space-y-1">
                                 <Label className="text-xs">客户姓名（多位用逗号隔开）</Label>
                                 <Input

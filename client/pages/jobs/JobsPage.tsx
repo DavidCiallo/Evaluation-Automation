@@ -106,13 +106,13 @@ function TaskEditor({ draft, busy, onClose, onSave }: {
     }
 
     return (
-        <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto px-4 sm:max-w-3xl sm:px-6">
             <DialogHeader>
                 <DialogTitle>{draft.id ? "编辑自动化任务" : "新建自动化任务"}</DialogTitle>
             </DialogHeader>
             <div className="space-y-5">
-                <div className="flex items-end gap-3">
-                    <label className="flex-1 space-y-1 text-sm">
+                <div className="flex flex-wrap items-end gap-3">
+                    <label className="min-w-0 flex-1 basis-56 space-y-1 text-sm">
                         <span className="text-muted-foreground text-xs">任务名称</span>
                         <Input value={d.name} onChange={(e) => set({ name: e.target.value })} placeholder="例如：新单自动建确认单" />
                     </label>
@@ -126,19 +126,23 @@ function TaskEditor({ draft, busy, onClose, onSave }: {
                     <div className="text-sm font-medium">钩子（按顺序执行）</div>
                     <div className="grid gap-1 md:grid-cols-2">
                         {orderedHooks.map((key, i) => (
-                            <div key={key} className="flex items-center gap-2 rounded-md border px-2 py-1 text-sm">
-                                <span className="w-5 text-xs">{i + 1}.</span>
-                                <span className="flex-1">{hookLabel(key)}</span>
-                                <span className="text-muted-foreground text-xs">{hookMetaOf(key)?.description}</span>
-                                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => move(key, -1)} disabled={i === 0}>
-                                    ↑
-                                </Button>
-                                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => move(key, 1)} disabled={i === orderedHooks.length - 1}>
-                                    ↓
-                                </Button>
-                                <Button size="icon" variant="ghost" className="h-6 w-6" onClick={() => set({ hooks: d.hooks.filter((k) => k !== key) })}>
-                                    ×
-                                </Button>
+                            <div key={key} className="flex min-w-0 flex-wrap items-start gap-2 rounded-md border px-2 py-1 text-sm sm:items-center">
+                                <span className="w-5 shrink-0 text-xs">{i + 1}.</span>
+                                <div className="min-w-0 flex-1">
+                                    <span className="font-medium">{hookLabel(key)}</span>
+                                    <span className="text-muted-foreground block text-xs sm:inline sm:pl-2">{hookMetaOf(key)?.description}</span>
+                                </div>
+                                <div className="ml-auto flex shrink-0 items-center">
+                                    <Button size="icon" variant="ghost" className="size-9 sm:size-6" aria-label="上移钩子" onClick={() => move(key, -1)} disabled={i === 0}>
+                                        ↑
+                                    </Button>
+                                    <Button size="icon" variant="ghost" className="size-9 sm:size-6" aria-label="下移钩子" onClick={() => move(key, 1)} disabled={i === orderedHooks.length - 1}>
+                                        ↓
+                                    </Button>
+                                    <Button size="icon" variant="ghost" className="size-9 sm:size-6" aria-label="删除钩子" onClick={() => set({ hooks: d.hooks.filter((k) => k !== key) })}>
+                                        <Trash2 className="size-3" />
+                                    </Button>
+                                </div>
                             </div>
                         ))}
                         {d.hooks.length === 0 && <p className="text-muted-foreground text-xs">还没有钩子，从下面添加</p>}
@@ -393,7 +397,7 @@ export function JobsPage() {
     }
 
     return (
-        <div className="space-y-5">
+        <div className="min-w-0 space-y-4 sm:space-y-5">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div className="space-y-1">
                     <h1 className="text-xl font-semibold tracking-tight">自动化任务</h1>
@@ -410,7 +414,7 @@ export function JobsPage() {
                         <span className="text-muted-foreground">（仅拉取最近 100 条）</span>
                     </div>
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2 max-sm:[&>button]:h-10">
                     <Button variant="outline" size="sm" disabled={busy} onClick={clearJobs}>
                         <Trash2 /> 清空记录
                     </Button>
@@ -424,13 +428,62 @@ export function JobsPage() {
             </div>
 
             <Card>
-                <CardHeader className="flex flex-row items-center justify-between pb-3">
+                <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2 px-3 pb-3 sm:px-6">
                     <div className="text-sm font-medium">任务定义</div>
-                    <Button size="sm" variant="outline" onClick={() => setEditing({ ...EMPTY_DRAFT })}>
+                    <Button size="sm" variant="outline" className="h-10 sm:h-8" onClick={() => setEditing({ ...EMPTY_DRAFT })}>
                         <Plus /> 新建任务
                     </Button>
                 </CardHeader>
                 <CardContent className="p-0">
+                    <div className="divide-y lg:hidden">
+                        {tasks.length === 0 && <p className="text-muted-foreground p-4 text-center text-sm">还没有任务，点「新建任务」添加</p>}
+                        {tasks.map((task) => (
+                            <div key={task.id} className="space-y-2 px-3 py-3 sm:px-6">
+                                <div className="flex items-start justify-between gap-2">
+                                    <button
+                                        type="button"
+                                        className="min-h-9 min-w-0 text-left text-sm font-medium [overflow-wrap:anywhere]"
+                                        aria-pressed={taskFilter === task.id}
+                                        onClick={() => setTaskFilter(task.id)}
+                                    >
+                                        {task.name}
+                                    </button>
+                                    <label className="text-muted-foreground flex min-h-9 shrink-0 items-center gap-1.5 text-xs">
+                                        <input
+                                            type="checkbox"
+                                            checked={task.enabled}
+                                            disabled={busy}
+                                            aria-label={`启用 ${task.name}`}
+                                            onChange={() => saveTask(draftOf({ ...task, enabled: !task.enabled }))}
+                                        />
+                                        {task.enabled ? "已启用" : "已停用"}
+                                    </label>
+                                </div>
+                                {task.hooks.length > 0 && (
+                                    <div className="flex flex-wrap gap-1">
+                                        {task.hooks.map((hook, index) => (
+                                            <Badge key={hook} variant="outline" className="max-w-full whitespace-normal">
+                                                {index + 1}. {hookLabel(hook)}
+                                            </Badge>
+                                        ))}
+                                    </div>
+                                )}
+                                <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                                    {task.triggers.length ? task.triggers.map(triggerLabel).join(" · ") : "仅手动"}
+                                    {" · "}{task.schedule_minutes > 0 ? `每 ${task.schedule_minutes} 分钟` : "不轮询"}
+                                </p>
+                                <div className="flex flex-wrap justify-end gap-1">
+                                    <Button size="sm" variant="ghost" className="h-10" onClick={() => setEditing(draftOf(task))}>
+                                        <Pencil /> 编辑
+                                    </Button>
+                                    <Button size="sm" variant="ghost" className="h-10" aria-label={`删除任务 ${task.name}`} disabled={busy} onClick={() => deleteTask(task)}>
+                                        <Trash2 />
+                                    </Button>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="hidden lg:block">
                     <Table>
                         <TableHeader>
                             <TableRow>
@@ -504,10 +557,11 @@ export function JobsPage() {
                             ))}
                         </TableBody>
                     </Table>
+                    </div>
                 </CardContent>
             </Card>
 
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-2 max-sm:[&>button]:h-10 max-sm:[&>button]:px-2">
                 {FILTERS.map((f) => (
                     <Button
                         key={f.key}
@@ -537,6 +591,51 @@ export function JobsPage() {
             <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
                 <Card className="overflow-hidden">
                     <CardContent className="p-0">
+                        <div className="divide-y lg:hidden">
+                            {jobs.length === 0 && (
+                                <p className="text-muted-foreground p-4 text-center text-sm">
+                                    {loading ? "加载中…" : "还没有执行记录，点「立即执行」为尚未处理完的订单排队"}
+                                </p>
+                            )}
+                            {pagedJobs.map((job) => {
+                                const expanded = selected === job.id
+                                return (
+                                    <div key={job.id} className="space-y-2 px-3 py-3 sm:px-6">
+                                        <div className="flex items-start gap-2">
+                                            <Link to={`/orders/${job.order_id}`} className="text-primary flex min-h-9 min-w-0 flex-1 items-center text-sm font-medium [overflow-wrap:anywhere] hover:underline">
+                                                {job.order_name || job.order_id}
+                                            </Link>
+                                            <span className={`inline-flex shrink-0 rounded-full border px-2 py-0.5 text-[11px] font-medium ${STATUS_PILL[job.status]}`}>
+                                                {JOB_STATUS_LABEL[job.status]}
+                                            </span>
+                                        </div>
+                                        <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                                            {job.task_name} · {job.status === "running" ? "处理中…" : job.stage || "未记录阶段"}
+                                            {job.stage_changed ? " · 已推进" : ""}
+                                        </p>
+                                        <div className="text-muted-foreground flex flex-wrap justify-between gap-1 text-xs">
+                                            <span>{job.action_gaps > 0 ? `待办 ${job.pending_gaps} · 需行动 ${job.action_gaps}` : job.pending_gaps > 0 ? `待办 ${job.pending_gaps}（自动处理中）` : "无待办"}</span>
+                                            <span>{fmtTime(job.started_time)} · {fmtMs(job.duration_ms)}</span>
+                                        </div>
+                                        <Button
+                                            size="sm"
+                                            variant="outline"
+                                            className="h-10 w-full"
+                                            aria-expanded={expanded}
+                                            onClick={() => setSelected(expanded ? null : job.id)}
+                                        >
+                                            {expanded ? "收起执行详情" : "查看执行详情"}
+                                        </Button>
+                                        {expanded && (
+                                            <div className="space-y-3 rounded-md border p-3 text-sm">
+                                                <JobRunDetails job={job} busy={busy} onRetry={retryJob} />
+                                            </div>
+                                        )}
+                                    </div>
+                                )
+                            })}
+                        </div>
+                        <div className="hidden lg:block">
                         <Table>
                             <TableHeader className="bg-muted/40">
                                 <TableRow>
@@ -623,8 +722,9 @@ export function JobsPage() {
                                 ))}
                             </TableBody>
                         </Table>
+                        </div>
                         {jobs.length > 0 && (
-                            <div className="flex items-center justify-between border-t px-4 py-2.5 text-xs">
+                            <div className="flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2.5 text-xs sm:px-4">
                                 <span className="text-muted-foreground">
                                     共 {jobs.length} 条记录 · 第 {safePage} / {totalPages} 页
                                 </span>
@@ -632,7 +732,7 @@ export function JobsPage() {
                                     <Button
                                         size="sm"
                                         variant="outline"
-                                        className="h-7 px-2.5 text-xs"
+                                        className="h-10 px-2.5 text-xs lg:h-7"
                                         disabled={safePage <= 1}
                                         onClick={() => setPage((p) => Math.max(1, p - 1))}
                                     >
@@ -641,7 +741,7 @@ export function JobsPage() {
                                     <Button
                                         size="sm"
                                         variant="outline"
-                                        className="h-7 px-2.5 text-xs"
+                                        className="h-10 px-2.5 text-xs lg:h-7"
                                         disabled={safePage >= totalPages}
                                         onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
                                     >
@@ -653,48 +753,13 @@ export function JobsPage() {
                     </CardContent>
                 </Card>
 
-                <Card>
+                <Card className="hidden min-w-0 lg:flex">
                     <CardHeader className="pb-3">
                         <div className="text-sm font-medium">执行详情</div>
                     </CardHeader>
                     <CardContent className="space-y-3 text-sm">
                         {!detail && <p className="text-muted-foreground">选中一行查看各步骤结果</p>}
-                        {detail && (
-                            <>
-                                <div className="flex items-center justify-between">
-                                    <span>
-                                        {detail.task_name} · {detail.order_name}
-                                    </span>
-                                    <Badge variant={STATUS_VARIANT[detail.status]}>{JOB_STATUS_LABEL[detail.status]}</Badge>
-                                </div>
-                                {detail.steps.map((s) => (
-                                    <div key={s.key} className="flex items-start gap-2">
-                                        <Badge
-                                            variant={s.status === "failed" ? "destructive" : s.status === "skipped" ? "outline" : "secondary"}
-                                            className="mt-0.5"
-                                        >
-                                            {s.status === "failed" ? "失败" : s.status === "skipped" ? "跳过" : "完成"}
-                                        </Badge>
-                                        <div className="min-w-0 flex-1">
-                                            <div className="flex items-center justify-between gap-2">
-                                                <span>{s.label}</span>
-                                                <span className="text-muted-foreground shrink-0 text-xs">{fmtMs(s.duration_ms)}</span>
-                                            </div>
-                                            {s.message && <p className="text-muted-foreground break-words">{s.message}</p>}
-                                        </div>
-                                    </div>
-                                ))}
-                                {detail.error && <p className="text-destructive break-words">{detail.error}</p>}
-                                {detail.status === "failed" && (
-                                    <Button size="sm" variant="outline" disabled={busy} onClick={() => void retryJob(detail.id)}>
-                                        重试未完成步骤
-                                    </Button>
-                                )}
-                                <p className="text-muted-foreground text-xs">
-                                    {fmtTime(detail.create_time)} 创建 · {fmtTime(detail.finished_time)} 结束
-                                </p>
-                            </>
-                        )}
+                        {detail && <JobRunDetails job={detail} busy={busy} onRetry={retryJob} />}
                     </CardContent>
                 </Card>
             </div>
@@ -705,5 +770,44 @@ export function JobsPage() {
                 )}
             </Dialog>
         </div>
+    )
+}
+
+function JobRunDetails({ job, busy, onRetry }: { job: JobDTO; busy: boolean; onRetry: (id: string) => Promise<void> }) {
+    return (
+        <>
+        <div className="hidden min-w-0 items-start justify-between gap-2 lg:flex">
+            <span>
+                {job.task_name} · {job.order_name}
+            </span>
+            <Badge variant={STATUS_VARIANT[job.status]}>{JOB_STATUS_LABEL[job.status]}</Badge>
+        </div>
+        {job.steps.map((s) => (
+            <div key={s.key} className="flex items-start gap-2">
+                <Badge
+                    variant={s.status === "failed" ? "destructive" : s.status === "skipped" ? "outline" : "secondary"}
+                    className="mt-0.5"
+                >
+                    {s.status === "failed" ? "失败" : s.status === "skipped" ? "跳过" : "完成"}
+                </Badge>
+                <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                        <span>{s.label}</span>
+                        <span className="text-muted-foreground shrink-0 text-xs">{fmtMs(s.duration_ms)}</span>
+                    </div>
+                    {s.message && <p className="text-muted-foreground [overflow-wrap:anywhere]">{s.message}</p>}
+                </div>
+            </div>
+        ))}
+        {job.error && <p className="text-destructive [overflow-wrap:anywhere]">{job.error}</p>}
+        {job.status === "failed" && (
+            <Button size="sm" variant="outline" disabled={busy} onClick={() => void onRetry(job.id)}>
+                重试未完成步骤
+            </Button>
+        )}
+        <p className="text-muted-foreground text-xs">
+            {fmtTime(job.create_time)} 创建 · {fmtTime(job.finished_time)} 结束
+        </p>
+        </>
     )
 }

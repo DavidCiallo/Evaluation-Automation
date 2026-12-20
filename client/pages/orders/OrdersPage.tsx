@@ -132,7 +132,7 @@ function MultiSelect({
     options,
     selected,
     onChange,
-    width = "w-56",
+    width = "w-full sm:w-56",
 }: {
     label: string
     options: Array<{ value: string; label: string }>
@@ -146,7 +146,7 @@ function MultiSelect({
     const summary = selected.length === 0 ? "全部" : names.length <= 2 ? names.join("、") : `已选 ${names.length} 项`
 
     return (
-        <div className="relative">
+        <div className="relative min-w-0 flex-[1_1_40%] sm:flex-none">
             <Button variant="outline" size="sm" className={width} onClick={() => setOpen((o) => !o)}>
                 <span className="truncate">
                     {label}：{summary}
@@ -155,7 +155,7 @@ function MultiSelect({
             {open && (
                 <>
                     <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-                    <div className="bg-popover absolute right-0 z-50 mt-1 max-h-72 w-56 overflow-auto rounded-md border p-2 shadow-md">
+                    <div className="bg-popover absolute inset-x-0 z-50 mt-1 max-h-72 overflow-auto rounded-md border p-2 shadow-md sm:left-auto sm:w-56">
                         <div className="mb-1 flex items-center justify-between px-1">
                             <span className="text-muted-foreground text-xs">{label}</span>
                             {selected.length > 0 && (
@@ -179,7 +179,7 @@ function MultiSelect({
                                     checked={selected.includes(o.value)}
                                     onChange={() => toggle(o.value)}
                                 />
-                                <span className="truncate">{o.label}</span>
+                                <span className="min-w-0 break-words">{o.label}</span>
                             </label>
                         ))}
                     </div>
@@ -399,20 +399,22 @@ export function OrdersPage() {
                             <AlertTriangle className="size-3" />
                             仅看预警{urgentCount > 0 ? ` (${urgentCount})` : ""}
                         </Badge>
-                        <Input
-                            placeholder="按订单名称/客户筛选"
-                            className="ml-auto w-56"
-                            value={customer}
-                            onChange={(e) => setCustomer(e.target.value)}
-                            onKeyDown={(e) => {
-                                if (e.key === "Enter") {
-                                    search()
-                                }
-                            }}
-                        />
-                        <Button variant="secondary" size="sm" onClick={search}>
-                            查询
-                        </Button>
+                        <div className="flex w-full min-w-0 items-center gap-2 sm:ml-auto sm:w-auto">
+                            <Input
+                                placeholder="按订单名称/客户筛选"
+                                className="min-w-0 flex-1 sm:w-56"
+                                value={customer}
+                                onChange={(e) => setCustomer(e.target.value)}
+                                onKeyDown={(e) => {
+                                    if (e.key === "Enter") {
+                                        search()
+                                    }
+                                }}
+                            />
+                            <Button variant="secondary" size="sm" onClick={search}>
+                                查询
+                            </Button>
+                        </div>
                         <MultiSelect
                             label="客服"
                             options={AGENT_OPTIONS}
@@ -747,7 +749,7 @@ export function OrdersPage() {
 
             {selectedIds.size > 0 && (
                 <div className="bg-background/95 supports-[backdrop-filter]:bg-background/80 sticky bottom-4 z-30 flex flex-wrap items-center justify-between gap-3 rounded-lg border px-4 py-3 shadow-lg backdrop-blur">
-                    <div className="flex items-center gap-2 text-sm">
+                    <div className="flex flex-wrap items-center gap-2 text-sm">
                         <span className="font-medium">已选 {selectedIds.size} 单</span>
                         {offPageSelected > 0 && <span className="text-muted-foreground">其中 {offPageSelected} 单在其他页</span>}
                         <Button

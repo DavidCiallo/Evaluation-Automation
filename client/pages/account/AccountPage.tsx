@@ -124,9 +124,9 @@ export function AccountPage() {
   }
 
   return (
-    <div className="space-y-6">
+    <div className="min-w-0 space-y-4 sm:space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="relative w-full max-w-xs">
+        <div className="relative w-full sm:max-w-xs">
           <Search className="text-muted-foreground absolute left-2.5 top-1/2 size-4 -translate-y-1/2" />
           <Input
             value={keyword}
@@ -135,22 +135,23 @@ export function AccountPage() {
               setPage(1)
             }}
             placeholder="搜索姓名 / 企微ID / 邮箱"
-            className="pl-8"
+            aria-label="搜索客服账号"
+            className="h-10 pl-8 sm:h-9"
           />
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto">
           <Badge variant="secondary">
             <Users className="mr-1 size-3" />
             共 {all.length} 个账号{kw ? `，匹配 ${total} 个` : ""}
           </Badge>
-          <Button size="sm" onClick={() => setDialogOpen(true)}>
+          <Button size="sm" className="h-10 sm:h-8" onClick={() => setDialogOpen(true)}>
             <Plus className="mr-1 size-4" />
             新增客服
           </Button>
         </div>
       </div>
 
-      <Card>
+      <Card className="min-w-0 py-2 md:py-6">
         <CardContent className="p-0">
           <div className="hidden md:block">
             <Table>
@@ -212,7 +213,7 @@ export function AccountPage() {
             </Table>
           </div>
 
-          <ul className="divide-y p-4 md:hidden">
+          <ul className="divide-y px-3 sm:px-4 md:hidden">
             {loading ? (
               Array.from({ length: 4 }).map((_, i) => (
                 <li key={i} className="py-3">
@@ -225,20 +226,21 @@ export function AccountPage() {
               </li>
             ) : (
               list.map((item) => (
-                <li key={item.id} className="flex items-center gap-3 py-3">
+                <li key={item.id} className="flex items-start gap-2.5 py-3">
                   <Avatar>
                     <AvatarFallback className="bg-primary/10 text-primary text-xs">
                       {item.name.slice(0, 2).toUpperCase()}
                     </AvatarFallback>
                   </Avatar>
                   <div className="min-w-0 flex-1 space-y-0.5">
-                    <p className="truncate text-sm font-medium">{item.name}</p>
-                    <p className="truncate font-mono text-xs">
+                    <p className="text-sm font-medium [overflow-wrap:anywhere]">{item.name}</p>
+                    <p className="font-mono text-xs [overflow-wrap:anywhere]">
                       {item.wechat_id || "—"}
                     </p>
-                    <p className="text-muted-foreground truncate text-xs">
-                      {item.email}
+                    <p className="text-muted-foreground text-xs [overflow-wrap:anywhere]">
+                      {item.email || "—"}
                     </p>
+                    <p className="text-muted-foreground font-mono text-xs [overflow-wrap:anywhere]">ID {item.id}</p>
                   </div>
                   <Badge variant="outline" className="text-emerald-600 border-emerald-600/30 bg-emerald-600/5 shrink-0">
                     正常
@@ -250,21 +252,23 @@ export function AccountPage() {
         </CardContent>
       </Card>
 
-      <div className="flex items-center justify-end gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-end">
         <Button
           variant="outline"
           size="sm"
+          className="h-10 sm:h-8"
           onClick={() => setPage((p) => Math.max(1, p - 1))}
           disabled={safePage <= 1}
         >
           上一页
         </Button>
-        <span className="text-muted-foreground px-2 text-sm">
+        <span className="text-muted-foreground px-1 text-sm sm:px-2">
           第 {safePage} / {totalPages} 页
         </span>
         <Button
           variant="outline"
           size="sm"
+          className="h-10 sm:h-8"
           onClick={() => setPage((p) => p + 1)}
           disabled={safePage >= totalPages}
         >
@@ -273,7 +277,7 @@ export function AccountPage() {
       </div>
 
       <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto px-4 sm:max-w-md sm:px-6">
           <DialogHeader>
             <DialogTitle>新增客服账号</DialogTitle>
             <DialogDescription>
@@ -282,16 +286,18 @@ export function AccountPage() {
           </DialogHeader>
           <div className="space-y-4 py-2">
             <div className="space-y-2">
-              <Label>姓名</Label>
+              <Label htmlFor="account-create-name">姓名</Label>
               <Input
+                id="account-create-name"
                 value={form.name}
                 onChange={(e) => setForm((f) => ({ ...f, name: e.target.value }))}
                 placeholder="例如 lucy"
               />
             </div>
             <div className="space-y-2">
-              <Label>企微ID（wechat_id）</Label>
+              <Label htmlFor="account-create-wechat">企微ID（wechat_id）</Label>
               <Input
+                id="account-create-wechat"
                 value={form.wechat_id}
                 onChange={(e) => setForm((f) => ({ ...f, wechat_id: e.target.value }))}
                 placeholder="该客服在会话中发消息所用的企微ID"

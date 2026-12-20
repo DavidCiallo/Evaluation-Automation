@@ -234,9 +234,9 @@ function ProviderRow({
     if (!draft) return null
     return (
         <div className="rounded-lg border p-3">
-            <div className="mb-3 flex items-start justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
                 <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <span className="text-sm font-medium">{provider.label}</span>
                         <Badge variant={provider.configured ? "default" : "outline"}>
                             {provider.configured ? "已就绪" : provider.missing[0] || "未配置"}
@@ -313,7 +313,7 @@ function ProviderRow({
                 )}
             </div>
 
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
                 <Button size="sm" disabled={saving} onClick={onSave}>
                     <Save className="mr-1 size-3" />
                     {saving ? "保存中…" : "保存"}
@@ -345,9 +345,9 @@ function SdkRow({
 }) {
     return (
         <div className="rounded-lg border p-3">
-            <div className="mb-3 flex items-start justify-between gap-3">
+            <div className="mb-3 flex flex-wrap items-start justify-between gap-2 sm:flex-nowrap sm:gap-3">
                 <div className="min-w-0">
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                         <Radio className="text-muted-foreground size-4" />
                         <span className="text-sm font-medium">会话源</span>
                         <Badge variant={running ? "default" : "outline"}>
@@ -398,7 +398,7 @@ function SdkRow({
                 </Field>
             </div>
 
-            <div className="mt-3 flex gap-2">
+            <div className="mt-3 flex flex-wrap gap-2">
                 <Button size="sm" disabled={saving} onClick={onSave}>
                     <Save className="mr-1 size-3" />
                     {saving ? "保存中…" : "保存"}

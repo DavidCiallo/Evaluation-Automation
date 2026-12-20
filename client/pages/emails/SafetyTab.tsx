@@ -100,41 +100,41 @@ export function SafetyTab({ auth }: { auth: string }) {
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead className="w-[85px]">分组</TableHead>
-                            <TableHead className="w-[75px]">动作</TableHead>
-                            <TableHead>规则内容</TableHead>
-                            <TableHead className="w-[145px]">匹配维度</TableHead>
-                            <TableHead className="w-[70px]">优先级</TableHead>
-                            <TableHead>备注</TableHead>
-                            <TableHead className="w-[100px] text-right">操作</TableHead>
+                <Table className="email-management-table" role="table">
+                    <TableHeader role="rowgroup">
+                        <TableRow role="row">
+                            <TableHead role="columnheader" className="w-[85px]">分组</TableHead>
+                            <TableHead role="columnheader" className="w-[75px]">动作</TableHead>
+                            <TableHead role="columnheader">规则内容</TableHead>
+                            <TableHead role="columnheader" className="w-[145px]">匹配维度</TableHead>
+                            <TableHead role="columnheader" className="w-[70px]">优先级</TableHead>
+                            <TableHead role="columnheader">备注</TableHead>
+                            <TableHead role="columnheader" className="w-[100px] text-right">操作</TableHead>
                         </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody role="rowgroup">
                         {loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     <Loader2 className="mr-1 inline size-3.5 animate-spin" /> 加载中…
                                 </TableCell>
                             </TableRow>
                         )}
                         {!loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     暂无安全规则
                                 </TableCell>
                             </TableRow>
                         )}
                         {list.map((r) => (
-                            <TableRow key={r.id}>
-                                <TableCell>
+                            <TableRow role="row" key={r.id}>
+                                <TableCell role="cell" data-label="分组">
                                     <Badge variant="outline" className="text-[10px]">
                                         {TYPE_LABELS[r.type] || r.type}
                                     </Badge>
                                 </TableCell>
-                                <TableCell>
+                                <TableCell role="cell" data-label="动作">
                                     <Badge
                                         variant={r.action === "allow" ? "secondary" : "destructive"}
                                         className="text-[10px]"
@@ -142,13 +142,13 @@ export function SafetyTab({ auth }: { auth: string }) {
                                         {r.action === "allow" ? "放行" : "拦截"}
                                     </Badge>
                                 </TableCell>
-                                <TableCell className="font-mono text-xs">{r.value}</TableCell>
-                                <TableCell className="text-muted-foreground text-[11px]">
+                                <TableCell role="cell" data-label="匹配值" className="font-mono text-xs">{r.value}</TableCell>
+                                <TableCell role="cell" data-label="匹配维度" className="text-muted-foreground text-[11px]">
                                     {FIELD_LABELS[r.match_field || ""] || r.match_field || "默认"} · {MODE_LABELS[r.match_mode || ""] || r.match_mode || "默认"}
                                 </TableCell>
-                                <TableCell className="text-muted-foreground text-xs">{r.priority ?? "—"}</TableCell>
-                                <TableCell className="text-muted-foreground text-xs">{r.note || "—"}</TableCell>
-                                <TableCell className="text-right">
+                                <TableCell role="cell" data-label="优先级" className="text-muted-foreground text-xs">{r.priority ?? "—"}</TableCell>
+                                <TableCell role="cell" data-label="备注" className="text-muted-foreground text-xs">{r.note || "—"}</TableCell>
+                                <TableCell role="cell" data-label="操作" className="text-right">
                                     <div className="inline-flex items-center gap-1">
                                         <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => { setEditing(r); setOpen(true) }}>
                                             <Pencil className="size-3" />
@@ -269,13 +269,13 @@ function SafetyFormDialog({
 
     return (
         <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
-            <DialogContent className="max-w-md">
+            <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-md">
                 <DialogHeader>
                     <DialogTitle>{editing ? "编辑安全规则" : "新增安全规则"}</DialogTitle>
                     <DialogDescription>保存后会立即刷新 NW 邮箱规则缓存并触发后台重算。</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>分组</Label>
                             <select

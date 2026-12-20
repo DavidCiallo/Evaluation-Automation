@@ -15,6 +15,7 @@ import {
   Mail,
   ListChecks,
   X,
+  Ellipsis,
   type LucideIcon,
 } from "lucide-react"
 
@@ -95,31 +96,88 @@ export function DesktopSidebar() {
   )
 }
 
-export function MobileSidebar({ onNavigate, onClose }: { onNavigate: () => void; onClose: () => void }) {
+const mobilePrimary = [
+  { href: "/dashboard", title: "首页", icon: LayoutDashboard },
+  { href: "/workbench", title: "工作台", icon: Headset },
+  { href: "/orders", title: "订单", icon: ClipboardList },
+  { href: "/emails", title: "邮箱", icon: Mail },
+]
+
+const mobileItemClass = "flex min-h-12 min-w-0 flex-col items-center justify-center gap-0.5 rounded-md px-1 text-[11px] font-medium"
+
+export function MobileNavigation({ moreOpen, onToggleMore, onNavigate }: {
+  moreOpen: boolean
+  onToggleMore: () => void
+  onNavigate: () => void
+}) {
   return (
-    <div className="pointer-events-none absolute inset-0 z-[60] [--mobile-nav-width:min(13rem,85%)] md:hidden">
-      <button type="button" tabIndex={-1} aria-label="收起导航" onClick={onClose}
-        className="pointer-events-auto absolute inset-y-0 right-0 left-[var(--mobile-nav-width)] bg-black/40" />
-      <aside
-        id="mobile-navigation"
-        aria-label="移动导航"
-        className="bg-sidebar text-sidebar-foreground pointer-events-auto absolute inset-y-0 left-0 flex w-[var(--mobile-nav-width)] flex-col border-r shadow-lg"
-        onKeyDown={(event) => {
-          if (event.key === "Escape") onClose()
-        }}
+    <nav aria-label="手机常用导航" className="bg-background grid shrink-0 grid-cols-5 gap-1 border-t px-2 pt-1 pb-[max(.25rem,env(safe-area-inset-bottom))] md:hidden">
+      {mobilePrimary.map(({ title, href, icon: Icon }) => (
+        <NavLink
+          key={href}
+          to={href}
+          onClick={onNavigate}
+          className={({ isActive }) => cn(mobileItemClass,
+            isActive && !moreOpen ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-muted")}
+        >
+          <Icon className="size-5" aria-hidden="true" />
+          <span>{title}</span>
+        </NavLink>
+      ))}
+      <button
+        id="mobile-more-toggle"
+        type="button"
+        aria-expanded={moreOpen}
+        aria-controls={moreOpen ? "mobile-page-menu" : undefined}
+        className={cn(mobileItemClass, moreOpen ? "bg-primary/10 text-primary" : "text-muted-foreground")}
+        onClick={onToggleMore}
       >
-        <SidebarBody onNavigate={onNavigate} onClose={onClose} />
-      </aside>
-    </div>
+        <Ellipsis className="size-5" aria-hidden="true" />
+        <span>更多</span>
+      </button>
+    </nav>
+  )
+}
+
+export function MobilePageMenu({ onNavigate, onClose }: { onNavigate: () => void; onClose: () => void }) {
+  return (
+    <nav
+      id="mobile-page-menu"
+      aria-label="更多页面"
+      className="bg-background absolute inset-0 z-[60] overflow-y-auto px-4 py-3 md:hidden"
+      onKeyDown={(event) => { if (event.key === "Escape") onClose() }}
+    >
+      <div className="mb-4 flex items-center gap-2 border-b pb-3">
+        <img src={logoUrl} alt="" className="size-8 shrink-0" />
+        <h2 className="min-w-0 flex-1 text-lg font-semibold">签证自动化中枢</h2>
+        <button type="button" autoFocus aria-label="关闭更多页面" onClick={onClose}
+          className="hover:bg-muted flex size-10 shrink-0 items-center justify-center rounded-md">
+          <X className="size-5" aria-hidden="true" />
+        </button>
+      </div>
+      {[
+        { name: "工作区", items: mainNav.filter((item) => !mobilePrimary.some((primary) => primary.href === item.href)) },
+        { name: "管理", items: secondaryNav },
+      ].map(({ name, items }) => (
+        <section key={name} className="mb-4 space-y-2">
+          <h3 className="text-muted-foreground text-xs font-medium">{name}</h3>
+          <div className="grid grid-cols-2 gap-2">
+            {items.map((item) => <SidebarItem key={item.href} item={item} onNavigate={onNavigate} mobile />)}
+          </div>
+        </section>
+      ))}
+    </nav>
   )
 }
 
 function SidebarItem({
   item,
   onNavigate,
+  mobile = false,
 }: {
   item: NavItem
   onNavigate?: () => void
+  mobile?: boolean
 }) {
   const Icon = item.icon
   return (
@@ -128,7 +186,8 @@ function SidebarItem({
       onClick={onNavigate}
       className={({ isActive }) =>
         cn(
-          "group flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+          "group flex min-w-0 items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium transition-colors",
+          mobile && "min-h-12 border",
           isActive
             ? "bg-sidebar-primary text-sidebar-primary-foreground"
             : "hover:bg-sidebar-accent hover:text-sidebar-accent-foreground text-sidebar-foreground/80"

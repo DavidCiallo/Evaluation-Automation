@@ -302,18 +302,18 @@ export function AutomationPage() {
     };
 
     return (
-        <div className="space-y-4">
+        <div className="min-w-0 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                    <h1 className="flex items-center gap-2 text-xl font-bold">
-                        <Zap className="text-primary size-5" />
+                    <h1 className="flex items-start gap-2 text-lg font-bold sm:items-center sm:text-xl">
+                        <Zap className="text-primary size-5 shrink-0" />
                         自动化引擎（事件总线 & 流水线）
                     </h1>
                     <p className="text-muted-foreground text-xs">
                         统一事件持久化队列 + 内置核心自动化流水线 + 自定义规则 / AI 智能决策流水线
                     </p>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center max-sm:[&>button]:h-10 max-sm:[&>button]:min-w-0 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1">
                     <Button
                         variant="outline"
                         size="sm"
@@ -342,7 +342,7 @@ export function AutomationPage() {
                 </div>
             </div>
 
-            <div className="flex items-center gap-2 border-b pb-2">
+            <div className="grid grid-cols-2 gap-2 border-b pb-2 sm:flex sm:flex-wrap sm:items-center max-sm:[&>button]:h-10 max-sm:[&>button]:min-w-0 max-sm:[&>button]:gap-1 max-sm:[&>button]:px-1">
                 <Button
                     size="sm"
                     variant={tab === "pipelines" ? "default" : "ghost"}
@@ -362,14 +362,14 @@ export function AutomationPage() {
             </div>
 
             {tab === "pipelines" ? (
-                <div className="grid gap-3 md:grid-cols-2">
+                <div className="grid min-w-0 gap-3 xl:grid-cols-2">
                     {pipelines.map((pl) => (
-                        <Card key={pl.id} className={!pl.enabled ? "opacity-60" : ""}>
-                            <CardHeader className="pb-2">
+                        <Card key={pl.id} className={pl.enabled ? "min-w-0" : "min-w-0 opacity-60"}>
+                            <CardHeader className="px-4 pb-2 sm:px-6">
                                 <div className="flex items-start justify-between gap-2">
-                                    <div className="space-y-1">
-                                        <CardTitle className="flex items-center gap-2 text-sm">
-                                            {pl.name}
+                                    <div className="min-w-0 space-y-1">
+                                        <CardTitle className="flex flex-wrap items-center gap-1.5 text-sm leading-snug">
+                                            <span className="min-w-0 [overflow-wrap:anywhere]">{pl.name}</span>
                                             {pl.is_builtin && (
                                                 <Badge variant="secondary" className="text-[10px]">
                                                     内置
@@ -385,12 +385,13 @@ export function AutomationPage() {
                                                 )}
                                             </Badge>
                                         </CardTitle>
-                                        <CardDescription className="text-xs">{pl.description}</CardDescription>
+                                        <CardDescription className="text-xs [overflow-wrap:anywhere]">{pl.description}</CardDescription>
                                     </div>
                                     <button
                                         type="button"
+                                        aria-pressed={pl.enabled}
                                         onClick={() => void togglePipeline(pl)}
-                                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium ${
+                                        className={`min-h-9 shrink-0 rounded-full px-2.5 py-1 text-xs font-medium sm:min-h-0 sm:py-0.5 ${
                                             pl.enabled
                                                 ? "bg-emerald-100 text-emerald-700"
                                                 : "bg-zinc-100 text-zinc-500"
@@ -400,7 +401,7 @@ export function AutomationPage() {
                                     </button>
                                 </div>
                             </CardHeader>
-                            <CardContent className="space-y-2 text-xs">
+                            <CardContent className="space-y-2 px-4 text-xs [overflow-wrap:anywhere] sm:px-6">
                                 <div className="flex flex-wrap items-center gap-2">
                                     <span className="text-muted-foreground">触发事件：</span>
                                     <code className="bg-muted rounded px-1.5 py-0.5">{pl.trigger_event}</code>
@@ -421,11 +422,11 @@ export function AutomationPage() {
                                         AI 指令：{pl.ai_prompt}
                                     </p>
                                 )}
-                                <div className="flex justify-end gap-1.5 pt-1">
+                                <div className="flex flex-wrap justify-end gap-1.5 pt-1">
                                     <Button
                                         size="sm"
                                         variant="outline"
-                                        className="h-7 px-2 text-xs"
+                                        className="h-10 px-2 text-xs sm:h-7"
                                         disabled={!pl.enabled || Boolean(testingPipelineId)}
                                         onClick={() => void testTriggerPipeline(pl)}
                                     >
@@ -436,14 +437,14 @@ export function AutomationPage() {
                                         )}
                                         预览动作
                                     </Button>
-                                    <Button size="sm" variant="ghost" className="h-7 px-2 text-xs" onClick={() => openEdit(pl)}>
+                                    <Button size="sm" variant="ghost" className="h-10 px-2 text-xs sm:h-7" onClick={() => openEdit(pl)}>
                                         <Edit3 className="mr-1 size-3" /> 编辑
                                     </Button>
                                     {!pl.is_builtin && (
                                         <Button
                                             size="sm"
                                             variant="ghost"
-                                            className="text-destructive hover:text-destructive h-7 px-2 text-xs"
+                                            className="text-destructive hover:text-destructive h-10 px-2 text-xs sm:h-7"
                                             onClick={() => void removePipeline(pl)}
                                         >
                                             <Trash2 className="mr-1 size-3" /> 删除
@@ -459,7 +460,7 @@ export function AutomationPage() {
                     {/* 事件流筛选控制栏 */}
                     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-card p-2.5">
                         <div className="flex flex-wrap items-center gap-2">
-                            <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center gap-1">
                                 {STATUS_FILTERS.map((sf) => {
                                     const active = statusFilter === sf.value;
                                     return (
@@ -467,7 +468,7 @@ export function AutomationPage() {
                                             key={sf.value || "all"}
                                             size="sm"
                                             variant={active ? "default" : "outline"}
-                                            className="h-7 px-2.5 text-xs"
+                                            className="h-9 px-2.5 text-xs sm:h-7"
                                             onClick={() => setStatusFilter(sf.value)}
                                         >
                                             {sf.label}
@@ -476,7 +477,7 @@ export function AutomationPage() {
                                 })}
                             </div>
                             <select
-                                className="border-input bg-background h-7 rounded-md border px-2 text-xs"
+                                className="border-input bg-background h-9 max-w-full rounded-md border px-2 text-xs sm:h-7"
                                 value={typeFilter}
                                 onChange={(e) => setTypeFilter(e.target.value)}
                             >
@@ -492,7 +493,7 @@ export function AutomationPage() {
                             <Button
                                 size="sm"
                                 variant="destructive"
-                                className="h-7 gap-1 px-2.5 text-xs"
+                                className="h-9 gap-1 px-2.5 text-xs sm:h-7"
                                 disabled={batchRetrying}
                                 onClick={() => void batchRetryFailed()}
                             >
@@ -526,8 +527,8 @@ export function AutomationPage() {
                             const isUrgentSla = hasDaysLeft && Number(daysLeft) <= 2;
 
                             return (
-                                <Card key={ev.id}>
-                                    <CardContent className="space-y-2 py-3 text-xs">
+                                <Card key={ev.id} className="min-w-0">
+                                    <CardContent className="space-y-2 px-4 py-3 text-xs [overflow-wrap:anywhere] sm:px-6">
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="flex flex-wrap items-center gap-2">
                                                 <span className={`rounded-full px-2 py-0.5 font-medium ${st.cls}`}>
@@ -556,7 +557,7 @@ export function AutomationPage() {
                                                     <Button
                                                         size="sm"
                                                         variant="outline"
-                                                        className="h-6 px-2 text-xs"
+                                                        className="h-9 px-2 text-xs sm:h-6"
                                                         onClick={() => void retryEvent(ev.id)}
                                                     >
                                                         <RotateCcw className="mr-1 size-3" /> 重试
@@ -630,7 +631,7 @@ export function AutomationPage() {
                                             <summary className="text-muted-foreground hover:text-foreground cursor-pointer select-none text-[11px]">
                                                 查看 Payload
                                             </summary>
-                                            <pre className="bg-muted/50 mt-1.5 max-h-60 overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
+                                            <pre className="bg-muted/50 mt-1.5 max-h-60 min-w-0 overflow-auto rounded-md border p-2 font-mono text-[11px] leading-relaxed">
                                                 {JSON.stringify(ev.payload ?? {}, null, 2)}
                                             </pre>
                                         </details>
@@ -643,24 +644,24 @@ export function AutomationPage() {
             )}
 
             <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
-                <DialogContent className="sm:max-w-lg">
+                <DialogContent className="max-h-[calc(100dvh-2rem)] min-w-0 overflow-y-auto px-4 sm:max-w-lg sm:px-6">
                     <DialogHeader>
                         <DialogTitle>{editId ? "编辑流水线" : "新建自定义流水线"}</DialogTitle>
                     </DialogHeader>
                     <div className="space-y-3 text-sm">
-                        <div className="space-y-1">
+                        <div className="min-w-0 space-y-1">
                             <label className="text-xs font-medium">流水线名称</label>
                             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如：收到补件邮件自动通知群" />
                         </div>
-                        <div className="space-y-1">
+                        <div className="min-w-0 space-y-1">
                             <label className="text-xs font-medium">描述</label>
                             <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="简要说明触发场景与预期动作" />
                         </div>
-                        <div className="grid grid-cols-2 gap-2">
-                            <div className="space-y-1">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                            <div className="min-w-0 space-y-1">
                                 <label className="text-xs font-medium">触发事件</label>
                                 <select
-                                    className="border-input bg-background h-9 w-full rounded-md border px-2 text-xs"
+                                    className="border-input bg-background h-9 w-full min-w-0 rounded-md border px-2 text-base sm:text-xs"
                                     value={triggerEvent}
                                     onChange={(e) => setTriggerEvent(e.target.value)}
                                 >
@@ -669,10 +670,10 @@ export function AutomationPage() {
                                     ))}
                                 </select>
                             </div>
-                            <div className="space-y-1">
+                            <div className="min-w-0 space-y-1">
                                 <label className="text-xs font-medium">执行模式</label>
                                 <select
-                                    className="border-input bg-background h-9 w-full rounded-md border px-2 text-xs"
+                                    className="border-input bg-background h-9 w-full min-w-0 rounded-md border px-2 text-base sm:text-xs"
                                     value={mode}
                                     onChange={(e) => setMode(e.target.value as "rule" | "ai")}
                                 >
@@ -681,7 +682,7 @@ export function AutomationPage() {
                                 </select>
                             </div>
                         </div>
-                        <div className="space-y-1">
+                        <div className="min-w-0 space-y-1">
                             <label className="text-xs font-medium">关键词过滤（可选）</label>
                             <Input
                                 value={matchKeyword}
@@ -689,10 +690,10 @@ export function AutomationPage() {
                                 placeholder="留空表示匹配全部事件，如：TLScontact 或 补件"
                             />
                         </div>
-                        <div className="space-y-1">
+                        <div className="min-w-0 space-y-1">
                             <label className="text-xs font-medium">执行动作</label>
                             <select
-                                className="border-input bg-background h-9 w-full rounded-md border px-2 text-xs"
+                                className="border-input bg-background h-9 w-full min-w-0 rounded-md border px-2 text-base sm:text-xs"
                                 value={selectedAction}
                                 onChange={(e) => setSelectedAction(e.target.value as PipelineActionType)}
                             >
@@ -702,7 +703,7 @@ export function AutomationPage() {
                             </select>
                         </div>
                         {(selectedAction === "add_order_remark" || selectedAction === "webhook") && (
-                            <div className="space-y-1">
+                            <div className="min-w-0 space-y-1">
                                 <label className="text-xs font-medium">
                                     {selectedAction === "webhook" ? "Webhook URL" : "备注模板（支持 {变量名}）"}
                                 </label>
@@ -714,7 +715,7 @@ export function AutomationPage() {
                             </div>
                         )}
                         {mode === "ai" && (
-                            <div className="space-y-1">
+                            <div className="min-w-0 space-y-1">
                                 <label className="text-xs font-medium">AI 决策提示词</label>
                                 <textarea
                                     className="border-input bg-background min-h-[80px] w-full rounded-md border p-2 text-xs"

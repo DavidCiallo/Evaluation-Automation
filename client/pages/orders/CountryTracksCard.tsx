@@ -232,8 +232,8 @@ export function CountryTracksCard({
             <Card className={isParallel ? "border-amber-300/80 bg-amber-50/20" : ""}>
                 <CardHeader className="pb-3">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div>
-                            <CardTitle className="flex items-center gap-2 text-base">
+                        <div className="min-w-0">
+                            <CardTitle className="flex flex-wrap items-center gap-2 text-base">
                                 <Sparkles className="size-4 text-amber-600" />
                                 申请国家轨道
                                 {isParallel && (
@@ -247,7 +247,7 @@ export function CountryTracksCard({
                             </CardDescription>
                         </div>
                         {!order.cancelled_at && (
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                                 <Button variant="outline" size="sm" onClick={() => openModal("parallel")}>
                                     <Plus className="mr-1 size-3.5" />
                                     并行加刷国家

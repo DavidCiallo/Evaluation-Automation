@@ -166,29 +166,29 @@ export function GrantsTab({
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>授权邮箱</TableHead>
-                            <TableHead className="w-[95px]">状态</TableHead>
-                            <TableHead className="w-[95px]">权限</TableHead>
-                            <TableHead className="w-[160px]">开始时间</TableHead>
-                            <TableHead className="w-[160px]">过期时间</TableHead>
-                            <TableHead>备注</TableHead>
-                            <TableHead className="w-[90px] text-right">操作</TableHead>
+                <Table className="email-management-table" role="table">
+                    <TableHeader role="rowgroup">
+                        <TableRow role="row">
+                            <TableHead role="columnheader">授权邮箱</TableHead>
+                            <TableHead role="columnheader" className="w-[95px]">状态</TableHead>
+                            <TableHead role="columnheader" className="w-[95px]">权限</TableHead>
+                            <TableHead role="columnheader" className="w-[160px]">开始时间</TableHead>
+                            <TableHead role="columnheader" className="w-[160px]">过期时间</TableHead>
+                            <TableHead role="columnheader">备注</TableHead>
+                            <TableHead role="columnheader" className="w-[90px] text-right">操作</TableHead>
                         </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody role="rowgroup">
                         {loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     <Loader2 className="mr-1 inline size-3.5 animate-spin" /> 加载中…
                                 </TableCell>
                             </TableRow>
                         )}
                         {!loading && filtered.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     暂无临时授权记录
                                 </TableCell>
                             </TableRow>
@@ -197,9 +197,9 @@ export function GrantsTab({
                             const revoked = !!g.delete_time
                             const expired = !revoked && Number(g.end_time) <= now
                             return (
-                                <TableRow key={g.id}>
-                                    <TableCell className="text-xs font-medium">{g.address}</TableCell>
-                                    <TableCell>
+                                <TableRow role="row" key={g.id}>
+                                    <TableCell role="cell" data-label="授权邮箱" className="text-xs font-medium">{g.address}</TableCell>
+                                    <TableCell role="cell" data-label="状态">
                                         {revoked ? (
                                             <Badge variant="secondary" className="text-[10px]">已撤销</Badge>
                                         ) : expired ? (
@@ -208,15 +208,15 @@ export function GrantsTab({
                                             <Badge className="bg-emerald-600 text-[10px] hover:bg-emerald-600">生效中</Badge>
                                         )}
                                     </TableCell>
-                                    <TableCell>
+                                    <TableCell role="cell" data-label="权限">
                                         <Badge variant="outline" className="text-[10px]">
                                             {g.can_send ? "读写+发信" : "仅查看"}
                                         </Badge>
                                     </TableCell>
-                                    <TableCell className="text-muted-foreground text-[11px]">{fmtTime(g.start_time)}</TableCell>
-                                    <TableCell className="text-muted-foreground text-[11px]">{fmtTime(g.end_time)}</TableCell>
-                                    <TableCell className="text-muted-foreground text-xs">{g.note || "—"}</TableCell>
-                                    <TableCell className="text-right">
+                                    <TableCell role="cell" data-label="开始时间" className="text-muted-foreground text-[11px]">{fmtTime(g.start_time)}</TableCell>
+                                    <TableCell role="cell" data-label="过期时间" className="text-muted-foreground text-[11px]">{fmtTime(g.end_time)}</TableCell>
+                                    <TableCell role="cell" data-label="备注" className="text-muted-foreground text-xs">{g.note || "—"}</TableCell>
+                                    <TableCell role="cell" data-label="操作" className="text-right">
                                         {!revoked && !expired && (
                                             <Button
                                                 size="sm"
@@ -236,7 +236,7 @@ export function GrantsTab({
             </div>
 
             <Dialog open={createOpen} onOpenChange={(v) => { if (!v) setCreateOpen(false) }}>
-                <DialogContent className="max-w-md">
+                <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-md">
                     <DialogHeader>
                         <DialogTitle className="flex items-center gap-1.5">
                             <KeyRound className="size-4" /> 创建临时访问授权 (tauth)

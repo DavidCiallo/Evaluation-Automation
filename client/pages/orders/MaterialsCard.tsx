@@ -421,8 +421,8 @@ export function MaterialsCard({
 
     return (
         <Card>
-            <CardHeader className="flex flex-row items-center justify-between gap-2 pb-3">
-                <div className="flex items-center gap-2">
+            <CardHeader className="flex flex-wrap items-center justify-between gap-2 pb-3">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <FolderCheck className="text-primary size-4" />
                     <CardTitle className="text-base">材料准备</CardTitle>
                     {totalItems > 0 && (
@@ -431,7 +431,7 @@ export function MaterialsCard({
                         </Badge>
                     )}
                 </div>
-                <div className="flex items-center gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {std.materials_zip_url && (
                         <a
                             href={std.materials_zip_url}
@@ -455,7 +455,7 @@ export function MaterialsCard({
                 </div>
             </CardHeader>
             {(std.materials_ready_at || std.materials_zip_url) && (
-                <div className="mx-6 mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs">
+                <div className="mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs sm:mx-6">
                     {std.materials_ready_at && (
                         <span className="text-muted-foreground">
                             材料齐备于 {formatDateTime(std.materials_ready_at)}
@@ -488,8 +488,8 @@ export function MaterialsCard({
                         const cReady = items.filter((it) => it.status === "ready").length;
                         return (
                             <div key={c.id} className="rounded-lg border p-3">
-                                <div className="mb-2.5 flex items-center justify-between gap-2">
-                                    <div className="flex items-center gap-2">
+                                <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
+                                    <div className="flex min-w-0 flex-wrap items-center gap-2">
                                         <span className="text-sm font-semibold">{c.name || "未命名客户"}</span>
                                         {c.visa_type && (
                                             <Badge variant="outline" className="text-xs font-normal">
@@ -500,7 +500,7 @@ export function MaterialsCard({
                                             <span className="text-muted-foreground text-xs">{c.destination}</span>
                                         )}
                                     </div>
-                                    <div className="flex items-center gap-2">
+                                    <div className="flex flex-wrap items-center gap-2">
                                         {items.length > 0 && cReady < items.length && (
                                             <Button
                                                 size="sm"
@@ -533,7 +533,7 @@ export function MaterialsCard({
                                                     key={it.id}
                                                     className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-sm"
                                                 >
-                                                    <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                                                    <div className="flex w-full min-w-0 flex-col gap-0.5 sm:w-auto sm:flex-1">
                                                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                                                             <FileText className="text-muted-foreground size-3.5 shrink-0" />
                                                             {showCategorySelect ? (
@@ -547,7 +547,7 @@ export function MaterialsCard({
                                                                             recategorizeItem(c.id, it.id, nextVal);
                                                                         }
                                                                     }}
-                                                                    className={`h-6 max-w-[160px] cursor-pointer rounded border bg-background px-1.5 text-xs font-medium outline-none transition-colors ${
+                                                                    className={`h-7 min-w-0 max-w-[calc(100%-1.25rem)] cursor-pointer rounded border bg-background px-1.5 text-xs font-medium outline-none transition-colors sm:h-6 sm:max-w-[160px] ${
                                                                         it.name === "其他材料"
                                                                             ? "border-amber-300 text-amber-800 hover:border-amber-400"
                                                                             : "border-transparent hover:border-input"
@@ -560,7 +560,7 @@ export function MaterialsCard({
                                                                     ))}
                                                                 </select>
                                                             ) : (
-                                                                <span className="truncate font-medium">{it.name}</span>
+                                                                <span className="min-w-0 break-words font-medium sm:truncate">{it.name}</span>
                                                             )}
                                                             {clsBadge && (
                                                                 <span
@@ -591,7 +591,7 @@ export function MaterialsCard({
                                                             </p>
                                                         )}
                                                     </div>
-                                                    <div className="flex items-center gap-1.5">
+                                                    <div className="flex max-w-full flex-wrap items-center gap-1.5">
                                                         <button
                                                             type="button"
                                                             onClick={() => cycleStatus(c.id, it.id)}

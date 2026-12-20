@@ -237,37 +237,37 @@ export function VisaStatusCard({
                             </div>
 
                             <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <Truck className="text-muted-foreground size-3.5" />
-                                    <span className="text-muted-foreground text-xs">快递</span>
+                                <label className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
+                                    <Truck className="text-muted-foreground size-3.5 shrink-0" aria-hidden="true" />
+                                    <span className="text-muted-foreground shrink-0 text-xs">快递</span>
                                     <Input
                                         key={`${a.id}-courier-${a.visa_courier}`}
                                         defaultValue={a.visa_courier}
                                         placeholder="如 UPS / Royal Mail / 顺丰"
                                         disabled={busy}
-                                        className="h-7 w-36 text-xs"
+                                        className="h-9 min-w-0 flex-1 sm:h-7 sm:w-36 sm:flex-none sm:text-xs"
                                         onBlur={(e) => {
                                             const v = e.target.value.trim()
                                             if (v === a.visa_courier) return
                                             save(a.id, { visa_courier: v })
                                         }}
                                     />
-                                </div>
-                                <div className="flex items-center gap-1.5">
-                                    <span className="text-muted-foreground text-xs">运单号</span>
+                                </label>
+                                <label className="flex w-full min-w-0 items-center gap-1.5 sm:w-auto">
+                                    <span className="text-muted-foreground shrink-0 text-xs">运单号</span>
                                     <Input
                                         key={`${a.id}-track-${a.visa_tracking_no}`}
                                         defaultValue={a.visa_tracking_no}
                                         placeholder="自动识别或手动填写"
                                         disabled={busy}
-                                        className="h-7 w-52 font-mono text-xs"
+                                        className="h-9 min-w-0 flex-1 font-mono sm:h-7 sm:w-52 sm:flex-none sm:text-xs"
                                         onBlur={(e) => {
                                             const v = e.target.value.trim()
                                             if (v === a.visa_tracking_no) return
                                             save(a.id, { visa_tracking_no: v })
                                         }}
                                     />
-                                </div>
+                                </label>
                                 {a.visa_last_mail_sync && (
                                     <span className="text-muted-foreground ml-auto text-[11px]">
                                         上次查邮：{fmtTime(a.visa_last_mail_sync)}

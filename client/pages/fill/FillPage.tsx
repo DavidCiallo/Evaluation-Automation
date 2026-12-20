@@ -414,7 +414,7 @@ export function FillPage() {
                             <p className="mt-2 max-w-md text-sm text-[#666666]">
                                 您的资料已自动同步给签证顾问，后续如需补充修改，可随时使用您的专属链接打开。
                             </p>
-                            <div className="mt-6 flex gap-3">
+                            <div className="mt-6 flex flex-wrap gap-3">
                                 <Button variant="outline" onClick={copyResumeLink}>
                                     <Copy className="mr-1.5 size-4" />
                                     复制修改链接
@@ -513,7 +513,7 @@ export function FillPage() {
                         已填 {filledCount}/{answerableFields.length} 项（{percent}%）· 内容实时自动保存
                     </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                     {missingRequiredFields.length > 0 && (
                         <Button type="button" size="sm" variant="outline" onClick={jumpToNextUnfilled}>
                             未填必填项（{missingRequiredFields.length}）

@@ -402,9 +402,9 @@ export function AccountPoolCard({
                         })()}
 
                         <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
-                            <div className="space-y-1">
+                            <div className="w-full min-w-0 space-y-1 sm:w-auto">
                                 <span className="text-muted-foreground text-xs">平台</span>
-                                <div className="flex items-center gap-1">
+                                <div className="flex flex-wrap items-center gap-1">
                                     {POOL_PLATFORMS.map((p) => {
                                         const on = a.platforms.includes(p.value)
                                         return (
@@ -433,12 +433,12 @@ export function AccountPoolCard({
                                 </div>
                             </div>
 
-                            <div className="space-y-1">
+                            <div className="w-full min-w-0 space-y-1 sm:w-auto">
                                 <span className="text-muted-foreground text-xs">注册邮箱</span>
                                 <Input
                                     defaultValue={a.email}
                                     placeholder="注册邮箱"
-                                    className="h-8 w-60"
+                                    className="h-9 w-full sm:h-8 sm:w-60"
                                     disabled={busy || !!poolBlocked || !!a.password}
                                     onBlur={(e) => {
                                         if (e.target.value !== a.email) {
@@ -465,14 +465,14 @@ export function AccountPoolCard({
                                 )}
                             </div>
 
-                            <div className="space-y-1">
+                            <div className="w-full min-w-0 space-y-1 sm:w-auto">
                                 <span className="text-muted-foreground text-xs">密码</span>
                                 <div className="flex items-center gap-1">
                                     <Input
                                         type="text"
                                         value={revealed[a.id] ?? (a.has_password ? "••••••••" : "")}
                                         placeholder="密码"
-                                        className="h-8 w-52"
+                                        className="h-9 min-w-0 flex-1 sm:h-8 sm:w-52 sm:flex-none"
                                         disabled={busy || !!poolBlocked || !!a.password}
                                         onChange={(e) => setRevealed((s) => ({ ...s, [a.id]: e.target.value }))}
                                         onBlur={(e) => {

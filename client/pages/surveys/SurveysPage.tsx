@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react"
-import { Copy, ExternalLink, FileSpreadsheet, List, MessageSquareText, Plus, RefreshCw, Search, Settings2, Trash2 } from "lucide-react"
+import { ArrowLeft, Copy, ExternalLink, FileSpreadsheet, List, MessageSquareText, Plus, RefreshCw, Search, Settings2, Trash2 } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Badge } from "@/client/components/ui/badge"
 import { Button } from "@/client/components/ui/button"
@@ -59,6 +59,7 @@ export function SurveysPage() {
     const auth = getAuth()
     const [forms, setForms] = useState<SurveyFormBrief[]>([])
     const [selectedForm, setSelectedForm] = useState<string>("")
+    const [mobileFormOpen, setMobileFormOpen] = useState(false)
     const [tab, setTab] = useState<"records" | "fields">("records")
     const [loadingForms, setLoadingForms] = useState(true)
 
@@ -369,10 +370,11 @@ export function SurveysPage() {
     }
 
     const totalPages = Math.max(1, Math.ceil(recordTotal / 10))
+    const showMobileForm = mobileFormOpen && Boolean(activeForm)
 
     return (
-        <div className="grid gap-4 lg:grid-cols-4">
-            <Card className="lg:col-span-1">
+        <div className="grid min-w-0 gap-4 lg:grid-cols-4">
+            <Card className={showMobileForm ? "hidden lg:col-span-1 lg:flex" : "lg:col-span-1"}>
                 <CardHeader>
                     <div className="flex items-center justify-between gap-2">
                         <CardTitle className="flex items-center gap-2 text-base">
@@ -401,7 +403,7 @@ export function SurveysPage() {
                             >
                                 <button
                                     type="button"
-                                    onClick={() => setSelectedForm(f.form_name)}
+                                    onClick={() => { setSelectedForm(f.form_name); setMobileFormOpen(true) }}
                                     className="min-w-0 flex-1 text-left"
                                 >
                                     <div className="truncate">{f.form_name}</div>
@@ -429,11 +431,15 @@ export function SurveysPage() {
                 </CardContent>
             </Card>
 
-            <Card className="lg:col-span-3">
+            <Card className={showMobileForm ? "lg:col-span-3" : "hidden lg:col-span-3 lg:flex"}>
                 <CardHeader>
+                    <Button size="sm" variant="ghost" className="mb-1 justify-self-start lg:hidden"
+                        onClick={() => setMobileFormOpen(false)}>
+                        <ArrowLeft className="size-4" /> 表单列表
+                    </Button>
                     <div className="flex flex-wrap items-center justify-between gap-2">
                         <div>
-                            <CardTitle className="text-base">{selectedForm || "请选择左侧表单"}</CardTitle>
+                            <CardTitle className="break-words text-base">{selectedForm || "请选择左侧表单"}</CardTitle>
                             {activeForm && (
                                 <CardDescription>
                                     共 {activeForm.field_count} 个字段 · {activeForm.records_num} 条提交
@@ -466,7 +472,7 @@ export function SurveysPage() {
                     </div>
 
                     {selectedForm && (
-                        <div className="flex items-center gap-2 pt-2">
+                        <div className="flex flex-wrap items-center gap-2 pt-2">
                             <Button
                                 size="sm"
                                 variant={tab === "records" ? "default" : "outline"}
@@ -855,7 +861,7 @@ export function SurveysPage() {
                                     .map((f) => {
                                         const cell = viewRecord.data.find((d) => d.field_id === f.id)
                                         return (
-                                            <div key={f.id} className="grid grid-cols-3 gap-2 border-b pb-1.5">
+                                            <div key={f.id} className="grid min-w-0 gap-2 border-b pb-1.5 sm:grid-cols-3">
                                                 <span className="text-muted-foreground">{f.field_name}</span>
                                                 <span className="col-span-2 break-all whitespace-pre-wrap">
                                                     {resolveRecordDisplay(f, cell?.field_value)}
@@ -895,7 +901,7 @@ export function SurveysPage() {
                                 ) : (
                                     <p className="text-muted-foreground text-xs">暂无备注</p>
                                 )}
-                                <div className="flex items-end gap-2">
+                                <div className="flex flex-wrap items-end gap-2">
                                     <Textarea
                                         rows={2}
                                         value={noteDraft}

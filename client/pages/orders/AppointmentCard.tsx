@@ -88,7 +88,7 @@ export function AppointmentCard({
                     <div key={a.id} className="space-y-2 rounded-md border px-3 py-3">
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                             <span className="text-sm font-medium">{a.label || `账号 ${a.seq}`}</span>
-                            <span className="text-muted-foreground text-xs">{a.email || "（未填邮箱）"}</span>
+                            <span className="text-muted-foreground min-w-0 break-all text-xs">{a.email || "（未填邮箱）"}</span>
                             <span className="flex flex-wrap gap-1">
                                 {a.platforms.map((p) => (
                                     <span
@@ -107,34 +107,34 @@ export function AppointmentCard({
                         </div>
 
                         <div className="flex flex-wrap items-start gap-x-6 gap-y-3">
-                            <div className="space-y-1">
+                            <label className="block w-full min-w-0 space-y-1 sm:w-auto">
                                 <span className="text-muted-foreground text-xs">预期位置</span>
                                 <Input
                                     defaultValue={a.expected_place}
                                     placeholder="想约的位置"
                                     disabled={busy}
-                                    className="h-8 w-44"
+                                    className="h-9 w-full sm:h-8 sm:w-44"
                                     onBlur={(e) => {
                                         const v = e.target.value.trim()
                                         if (v === a.expected_place) return
                                         save(a.id, { expected_place: v })
                                     }}
                                 />
-                            </div>
-                            <div className="space-y-1">
+                            </label>
+                            <label className="block w-full min-w-0 space-y-1 sm:w-auto">
                                 <span className="text-muted-foreground text-xs">实际位置</span>
                                 <Input
                                     defaultValue={a.actual_place}
                                     placeholder="约到的位置"
                                     disabled={busy}
-                                    className={`h-8 w-44 ${a.actual_place.trim() ? "" : "border-destructive/60"}`}
+                                    className={`h-9 w-full sm:h-8 sm:w-44 ${a.actual_place.trim() ? "" : "border-destructive/60"}`}
                                     onBlur={(e) => {
                                         const v = e.target.value.trim()
                                         if (v === a.actual_place) return
                                         save(a.id, { actual_place: v })
                                     }}
                                 />
-                            </div>
+                            </label>
                         </div>
 
                         <AttachmentList

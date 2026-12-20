@@ -583,14 +583,14 @@ export function OrderDetailPage() {
 
     return (
         <div className="space-y-6">
-            <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center gap-2 sm:gap-3">
                 <Button variant="ghost" size="sm" asChild>
                     <Link to="/orders">
                         <ArrowLeft className="mr-1 size-4" /> 返回列表
                     </Link>
                 </Button>
-                <div className="flex-1">
-                    <h2 className="text-xl font-semibold">
+                <div className="min-w-0 flex-1">
+                    <h2 className="break-words text-lg font-semibold sm:text-xl">
                         {orderDisplayTitle(order)}
                     </h2>
                     <p className="text-muted-foreground text-xs">
@@ -598,11 +598,11 @@ export function OrderDetailPage() {
                     </p>
                 </div>
                 {order.cancelled_at ? <Badge variant="destructive">已取消</Badge> : null}
-                <div className="text-muted-foreground flex items-center gap-2 text-xs">
+                <div className="text-muted-foreground flex w-full min-w-0 flex-wrap items-center gap-2 text-xs sm:w-auto">
                     {jobPending ? (
                         <Badge>{job?.status === "running" ? "评估执行中" : "评估排队中"}</Badge>
                     ) : job ? (
-                        <span>
+                        <span className="w-full break-words sm:w-auto">
                             {job.status === "queued" ? "评估排队中" : job.status === "running" ? "评估执行中" : job.status === "succeeded" ? "最近评估" : "最近评估失败"} {fmtStamp(job.finished_time || job.create_time)}
                             {job.status === "succeeded" && job.pending_gaps > 0
                                 ? ` · 待办 ${job.pending_gaps}${job.action_gaps === 0 ? "（自动处理中）" : ""}`
@@ -624,7 +624,8 @@ export function OrderDetailPage() {
                     </Button>
                 </div>
                 <select
-                    className="border-input bg-background h-8 rounded-md border px-2 text-xs"
+                    className="border-input bg-background h-8 max-w-full rounded-md border px-2 text-xs"
+                    aria-label="签证类型"
                     value={order.visa_type || ""}
                     disabled={busy}
                     onChange={async (e) => {

@@ -200,47 +200,47 @@ export function MailboxPoolTab({
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>邮箱地址</TableHead>
-                            <TableHead className="w-[95px]">类型</TableHead>
-                            <TableHead className="w-[100px]">状态 / 转发</TableHead>
-                            <TableHead>标签</TableHead>
-                            <TableHead>备注</TableHead>
-                            <TableHead className="w-[155px]">最近同步</TableHead>
-                            <TableHead className="w-[175px] text-right">操作</TableHead>
+                <Table className="email-management-table" role="table">
+                    <TableHeader role="rowgroup">
+                        <TableRow role="row">
+                            <TableHead role="columnheader">邮箱地址</TableHead>
+                            <TableHead role="columnheader" className="w-[95px]">类型</TableHead>
+                            <TableHead role="columnheader" className="w-[100px]">状态 / 转发</TableHead>
+                            <TableHead role="columnheader">标签</TableHead>
+                            <TableHead role="columnheader">备注</TableHead>
+                            <TableHead role="columnheader" className="w-[155px]">最近同步</TableHead>
+                            <TableHead role="columnheader" className="w-[175px] text-right">操作</TableHead>
                         </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody role="rowgroup">
                         {loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     <Loader2 className="mr-1 inline size-3.5 animate-spin" /> 加载中…
                                 </TableCell>
                             </TableRow>
                         )}
                         {!loading && filtered.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={7} className="text-muted-foreground py-8 text-center text-xs">
                                     暂无匹配的邮箱
                                 </TableCell>
                             </TableRow>
                         )}
                         {filtered.map((m) => (
-                            <TableRow key={m.id}>
-                                <TableCell>
+                            <TableRow role="row" key={m.id}>
+                                <TableCell role="cell" data-label="邮箱地址">
                                     <div className="text-xs font-medium">{m.address}</div>
                                     {m.name && m.name !== m.address && (
                                         <div className="text-muted-foreground text-[11px]">{m.name}</div>
                                     )}
                                 </TableCell>
-                                <TableCell>
+                                <TableCell role="cell" data-label="类型">
                                     <Badge variant="outline" className="text-[10px]">
                                         {TYPE_LABELS[m.type] || m.type}
                                     </Badge>
                                 </TableCell>
-                                <TableCell>
+                                <TableCell role="cell" data-label="状态 / 转发">
                                     <div className="flex flex-wrap items-center gap-1">
                                         <Badge variant={m.status === "error" ? "destructive" : "secondary"} className="text-[10px]">
                                             {m.status === "error" ? "异常" : "正常"}
@@ -258,7 +258,7 @@ export function MailboxPoolTab({
                                         </div>
                                     )}
                                 </TableCell>
-                                <TableCell>
+                                <TableCell role="cell" data-label="标签">
                                     <div className="flex flex-wrap items-center gap-1">
                                         {(m.labels || []).map((lb) => (
                                             <Badge key={lb} variant="secondary" className="gap-1 pr-1 text-[10px]">
@@ -282,13 +282,13 @@ export function MailboxPoolTab({
                                         </button>
                                     </div>
                                 </TableCell>
-                                <TableCell className="text-muted-foreground max-w-[180px] truncate text-xs" title={m.note || ""}>
+                                <TableCell role="cell" data-label="备注" className="text-muted-foreground max-w-[180px] truncate text-xs" title={m.note || ""}>
                                     {m.note || "—"}
                                 </TableCell>
-                                <TableCell className="text-muted-foreground text-[11px]">
+                                <TableCell role="cell" data-label="最近同步" className="text-muted-foreground text-[11px]">
                                     {fmtTime(m.last_sync_time)}
                                 </TableCell>
-                                <TableCell className="text-right">
+                                <TableCell role="cell" data-label="操作" className="text-right">
                                     <div className="inline-flex items-center gap-1">
                                         {m.type === "imap" && (
                                             <Button
@@ -349,7 +349,7 @@ export function MailboxPoolTab({
             />
 
             <Dialog open={!!labelTarget} onOpenChange={(v) => { if (!v) setLabelTarget(null) }}>
-                <DialogContent className="max-w-sm">
+                <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-sm">
                     <DialogHeader>
                         <DialogTitle>添加标签</DialogTitle>
                         <DialogDescription>{labelTarget?.address}</DialogDescription>
@@ -490,13 +490,13 @@ function MailboxFormDialog({
 
     return (
         <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
-            <DialogContent className="max-w-lg">
+            <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-lg">
                 <DialogHeader>
                     <DialogTitle>{editing ? "编辑邮箱" : "新增邮箱"}</DialogTitle>
                     <DialogDescription>数据实时同步至 NW 邮箱服务（兼容原端口访问）。</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>邮箱类型</Label>
                             <select
@@ -521,7 +521,7 @@ function MailboxFormDialog({
                     </div>
                     {type === "imap" && (
                         <>
-                            <div className="grid grid-cols-2 gap-3">
+                            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                                 <div className="space-y-1">
                                     <Label>服务商预设</Label>
                                     <select

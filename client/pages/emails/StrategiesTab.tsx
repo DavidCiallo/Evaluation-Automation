@@ -81,28 +81,28 @@ export function StrategiesTab({ auth }: { auth: string }) {
             </div>
 
             <div className="min-h-0 flex-1 overflow-auto rounded-lg border bg-card">
-                <Table>
-                    <TableHeader>
-                        <TableRow>
-                            <TableHead>策略名称</TableHead>
-                            <TableHead className="w-[105px]">动作</TableHead>
-                            <TableHead>匹配条件（发件 / 收件 / 主题）</TableHead>
-                            <TableHead>目标</TableHead>
-                            <TableHead className="w-[80px]">状态</TableHead>
-                            <TableHead className="w-[110px] text-right">操作</TableHead>
+                <Table className="email-management-table" role="table">
+                    <TableHeader role="rowgroup">
+                        <TableRow role="row">
+                            <TableHead role="columnheader">策略名称</TableHead>
+                            <TableHead role="columnheader" className="w-[105px]">动作</TableHead>
+                            <TableHead role="columnheader">匹配条件（发件 / 收件 / 主题）</TableHead>
+                            <TableHead role="columnheader">目标</TableHead>
+                            <TableHead role="columnheader" className="w-[80px]">状态</TableHead>
+                            <TableHead role="columnheader" className="w-[110px] text-right">操作</TableHead>
                         </TableRow>
                     </TableHeader>
-                    <TableBody>
+                    <TableBody role="rowgroup">
                         {loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
                                     <Loader2 className="mr-1 inline size-3.5 animate-spin" /> 加载中…
                                 </TableCell>
                             </TableRow>
                         )}
                         {!loading && list.length === 0 && (
-                            <TableRow>
-                                <TableCell colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
+                            <TableRow role="row">
+                                <TableCell role="cell" colSpan={6} className="text-muted-foreground py-8 text-center text-xs">
                                     暂无转发策略
                                 </TableCell>
                             </TableRow>
@@ -116,19 +116,19 @@ export function StrategiesTab({ auth }: { auth: string }) {
                                       ? `${s.archive_after_hours || 0} 小时后归档`
                                       : s.forward_to
                             return (
-                                <TableRow key={s.id}>
-                                    <TableCell>
+                                <TableRow role="row" key={s.id}>
+                                    <TableCell role="cell" data-label="策略名称">
                                         <div className="text-xs font-medium">{s.name || "未命名策略"}</div>
                                         {s.scope === "temp" && (
                                             <Badge variant="secondary" className="mt-0.5 text-[9px]">临时授权策略</Badge>
                                         )}
                                     </TableCell>
-                                    <TableCell>
+                                    <TableCell role="cell" data-label="动作">
                                         <Badge variant="outline" className={`text-[10px] ${act.color}`}>
                                             {act.label}
                                         </Badge>
                                     </TableCell>
-                                    <TableCell className="text-[11px]">
+                                    <TableCell role="cell" data-label="匹配条件" className="text-[11px]">
                                         <div className="space-y-0.5">
                                             <div><span className="text-muted-foreground">发件：</span>{s.from_pattern || "*"}</div>
                                             <div><span className="text-muted-foreground">收件：</span>{s.to_pattern || "*"}</div>
@@ -137,10 +137,10 @@ export function StrategiesTab({ auth }: { auth: string }) {
                                             )}
                                         </div>
                                     </TableCell>
-                                    <TableCell className="max-w-[240px] truncate font-mono text-[11px]" title={target || ""}>
+                                    <TableCell role="cell" data-label="目标" className="max-w-[240px] truncate font-mono text-[11px]" title={target || ""}>
                                         {target || "—"}
                                     </TableCell>
-                                    <TableCell>
+                                    <TableCell role="cell" data-label="状态">
                                         <button
                                             type="button"
                                             onClick={() => toggleEnabled(s)}
@@ -152,7 +152,7 @@ export function StrategiesTab({ auth }: { auth: string }) {
                                             </Badge>
                                         </button>
                                     </TableCell>
-                                    <TableCell className="text-right">
+                                    <TableCell role="cell" data-label="操作" className="text-right">
                                         <div className="inline-flex items-center gap-1">
                                             <Button
                                                 size="sm"
@@ -280,13 +280,13 @@ function StrategyFormDialog({
 
     return (
         <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
-            <DialogContent className="max-w-lg">
+            <DialogContent className="max-h-[90dvh] overflow-y-auto max-w-lg">
                 <DialogHeader>
                     <DialogTitle>{editing ? "编辑转发策略" : "新增转发策略"}</DialogTitle>
                     <DialogDescription>匹配支持通配符 `*` 或关键词（不区分大小写）。</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-3">
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>策略名称 *</Label>
                             <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="如：TLS 状态通知" />
@@ -304,7 +304,7 @@ function StrategyFormDialog({
                             </select>
                         </div>
                     </div>
-                    <div className="grid grid-cols-2 gap-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>发件人匹配</Label>
                             <Input value={fromPattern} onChange={(e) => setFromPattern(e.target.value)} placeholder="*@tlscontact.com" />

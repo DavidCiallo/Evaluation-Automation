@@ -1,5 +1,5 @@
 import { useLocation } from "react-router-dom"
-import { Bell, Menu } from "lucide-react"
+import { Bell } from "lucide-react"
 
 import { Button } from "@/client/components/ui/button"
 import { Separator } from "@/client/components/ui/separator"
@@ -8,26 +8,13 @@ import { UserMenu } from "@/client/components/admin/user-menu"
 
 import { getWorkspaceTitle } from "./workspace-title"
 
-export function Topbar({ mobileNavOpen, onToggleMobileNav }: { mobileNavOpen: boolean; onToggleMobileNav: () => void }) {
+export function Topbar() {
   const { pathname } = useLocation()
   const title = getWorkspaceTitle(pathname.replace(/\/+$/, ""))
 
   return (
-    <header className="bg-background/95 supports-[backdrop-filter]:bg-background/60 sticky top-0 z-30 flex h-16 items-center gap-2 border-b px-4 backdrop-blur sm:gap-4 sm:px-6">
-      <Button
-        variant="ghost"
-        size="icon"
-        className="md:hidden"
-        id="mobile-nav-toggle"
-        aria-expanded={mobileNavOpen}
-        aria-controls={mobileNavOpen ? "mobile-navigation" : undefined}
-        onClick={onToggleMobileNav}
-        aria-label="Open navigation"
-      >
-        <Menu className="size-5" />
-      </Button>
-
-      <h1 className="hidden text-lg font-semibold tracking-tight sm:block">
+    <header className="bg-background/95 supports-[backdrop-filter]:bg-background/60 sticky top-0 z-30 flex h-12 shrink-0 items-center gap-2 border-b px-3 backdrop-blur sm:gap-4 md:h-16 md:px-6">
+      <h1 className="min-w-0 truncate text-base font-semibold tracking-tight md:text-lg">
         {title}
       </h1>
 

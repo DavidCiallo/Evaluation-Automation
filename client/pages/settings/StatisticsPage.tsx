@@ -47,7 +47,8 @@ export function StatisticsPage() {
     const loadAgentHours = async () => {
         try {
             const res: any = await metricApi.agentHours({ auth })
-            setAgentHours(res?.data ?? null)
+            const hours = res?.data
+            setAgentHours(Array.isArray(hours?.default?.days) && Array.isArray(hours?.agents) ? hours : null)
         } catch {
             setAgentHours(null)
         }
@@ -57,10 +58,10 @@ export function StatisticsPage() {
         const res: any = await configApi.get({ auth })
         const b = res?.data
         if (b) {
-            setFrt(b.frt_threshold_sec)
-            setRate30(b.rate30_threshold_sec)
-            setStartHour(b.business_start_hour)
-            setEndHour(b.business_end_hour)
+            setFrt(b.frt_threshold_sec ?? 30)
+            setRate30(b.rate30_threshold_sec ?? 30)
+            setStartHour(b.business_start_hour ?? 8)
+            setEndHour(b.business_end_hour ?? 18)
             setBusinessDays(b.business_days ?? [1, 2, 3, 4, 5])
         }
     }
@@ -112,8 +113,8 @@ export function StatisticsPage() {
             const res: any = await configApi.reset({ key, auth })
             const b = res?.data
             if (b) {
-                if (key === "frt_threshold_sec") setFrt(b.frt_threshold_sec)
-                if (key === "rate30_threshold_sec") setRate30(b.rate30_threshold_sec)
+                if (key === "frt_threshold_sec") setFrt(b.frt_threshold_sec ?? 30)
+                if (key === "rate30_threshold_sec") setRate30(b.rate30_threshold_sec ?? 30)
             }
             toast.success(`${label} 已恢复默认`)
         } catch (e: any) {
@@ -130,7 +131,7 @@ export function StatisticsPage() {
                 </CardHeader>
                 <CardContent className="space-y-3">
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <Label className="w-40 shrink-0">首次响应（FRT）阈值</Label>
+                        <Label className="w-full shrink-0 sm:w-40">首次响应（FRT）阈值</Label>
                         <Input
                             type="number"
                             min={10}
@@ -140,7 +141,7 @@ export function StatisticsPage() {
                             className="w-20"
                         />
                         <span className="text-muted-foreground text-sm">秒</span>
-                        <div className="ml-auto flex gap-2">
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
                             <Button size="sm" onClick={() => save("frt_threshold_sec", frt, "FRT 阈值")}>
                                 <Save className="mr-1 size-3" /> 保存
                             </Button>
@@ -150,7 +151,7 @@ export function StatisticsPage() {
                         </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
-                        <Label className="w-40 shrink-0">即时应答率阈值</Label>
+                        <Label className="w-full shrink-0 sm:w-40">即时应答率阈值</Label>
                         <Input
                             type="number"
                             min={10}
@@ -160,7 +161,7 @@ export function StatisticsPage() {
                             className="w-20"
                         />
                         <span className="text-muted-foreground text-sm">秒</span>
-                        <div className="ml-auto flex gap-2">
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
                             <Button size="sm" onClick={() => save("rate30_threshold_sec", rate30, "即时应答率阈值")}>
                                 <Save className="mr-1 size-3" /> 保存
                             </Button>
@@ -226,7 +227,7 @@ export function StatisticsPage() {
                             className="w-16"
                         />
                         <span className="text-muted-foreground text-sm">点</span>
-                        <div className="ml-auto flex gap-2">
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
                             <Button size="sm" onClick={saveBusinessHours}>
                                 <Save className="mr-1 size-3" /> 保存
                             </Button>
@@ -365,7 +366,7 @@ function AgentHoursRow({
                             className="h-7 w-14 text-xs"
                         />
                         <span className="text-muted-foreground text-xs">点</span>
-                        <div className="ml-auto flex gap-2">
+                        <div className="flex flex-wrap gap-2 sm:ml-auto">
                             <Button size="sm" onClick={saveAgent} disabled={busy}>
                                 <Save className="mr-1 size-3" /> 保存
                             </Button>

@@ -190,7 +190,7 @@ export function CaseDetailPage() {
     if (loading) {
         return (
             <div className="space-y-4">
-                <Skeleton className="h-8 w-64" />
+                <Skeleton className="h-8 w-full max-w-64" />
                 <Skeleton className="h-64 w-full" />
             </div>
         )
@@ -214,9 +214,9 @@ export function CaseDetailPage() {
             <Card>
                 <CardHeader>
                     <div className="flex flex-wrap items-start justify-between gap-3">
-                        <div>
-                            <CardTitle className="flex items-center gap-2">
-                                {data.chat_name || "未命名工单"}
+                        <div className="min-w-0">
+                            <CardTitle className="flex flex-wrap items-center gap-2">
+                                <span className="min-w-0 break-words">{data.chat_name || "未命名工单"}</span>
                                 <Badge variant={confirmed ? "default" : "secondary"}>{data.status_label}</Badge>
                                 {detectedVisa && <Badge variant="outline">{detectedVisa.label}</Badge>}
                             </CardTitle>
@@ -255,7 +255,7 @@ export function CaseDetailPage() {
                                 })}
                             </div>
                         </div>
-                        <div className="flex gap-2">
+                        <div className="flex flex-wrap gap-2">
                             {!confirmed && (
                                 <>
                                     {data.chat_id && (
@@ -328,7 +328,7 @@ export function CaseDetailPage() {
                                     if (e.key === "Enter") addCustomers()
                                 }}
                                 placeholder="输入姓名后回车添加，多人用逗号分隔"
-                                className="h-7 w-64"
+                                className="h-9 min-w-0 flex-[1_1_55%] sm:h-7 sm:w-64 sm:flex-none"
                                 disabled={busy}
                             />
                             <Button variant="outline" size="sm" className="h-7" onClick={addCustomers} disabled={busy || !newCustomer.trim()}>
@@ -392,7 +392,7 @@ export function CaseDetailPage() {
                             {g.member_wechat_ids.length === 0 && (
                                 <p className="text-muted-foreground text-xs">空分组，请从上方移入客户或删除</p>
                             )}
-                            <div className="grid grid-cols-3 gap-1.5">
+                            <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
                                 {g.member_wechat_ids.map((id) => (
                                     <div
                                         key={id}

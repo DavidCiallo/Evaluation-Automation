@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
-import { Check, Sparkles, RefreshCw, Send, MoreHorizontal, ChevronUp, ShieldOff, ShieldCheck, ExternalLink, Users, User } from "lucide-react"
+import { ArrowLeft, Check, Sparkles, RefreshCw, Send, MoreHorizontal, ChevronUp, ShieldOff, ShieldCheck, ExternalLink, Users, User } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 
 import {
@@ -85,6 +85,27 @@ export function WorkbenchPage() {
         } catch { return [] }
     })
     const [selectedId, setSelectedId] = useState<string | null>((params.chatId as string) || null)
+    const [mobilePane, setMobilePane] = useState<"list" | "chat" | "assistant">(
+        params.chatId ? "chat" : "list",
+    )
+    const mobilePaneFocus = useRef(false)
+    const listHeading = useRef<HTMLHeadingElement>(null)
+    const chatHeading = useRef<HTMLHeadingElement>(null)
+    const assistantHeading = useRef<HTMLHeadingElement>(null)
+    const showMobilePane = (pane: typeof mobilePane) => {
+        mobilePaneFocus.current = true
+        setMobilePane(pane)
+    }
+
+    useLayoutEffect(() => {
+        if (!mobilePaneFocus.current) return
+        mobilePaneFocus.current = false
+        if (window.matchMedia("(min-width: 64rem)").matches) return
+        const heading = mobilePane === "list" ? listHeading
+            : mobilePane === "chat" ? chatHeading : assistantHeading
+        heading.current?.focus({ preventScroll: true })
+    }, [mobilePane])
+
     const [status, setStatus] = useState<"all" | "pending">("all")
     const [kind, setKind] = useState<"all" | "group" | "single">("all")
     const [chatSearch, setChatSearch] = useState("")
@@ -210,7 +231,7 @@ export function WorkbenchPage() {
         if (!el || loadingChat) return
         const { top, followLatest } = scrollPosition.current
         el.scrollTop = followLatest ? el.scrollHeight : top
-    }, [loadingChat, messages, selectedId])
+    }, [loadingChat, messages, mobilePane, selectedId])
 
     const filteredChats = useMemo(() => {
         let list = chats
@@ -280,8 +301,8 @@ export function WorkbenchPage() {
     }
 
     return (
-        <div className="flex flex-1 min-h-0 flex-col gap-3">
-            <div className="flex items-center justify-between">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3">
+            <div className={mobilePane === "list" ? "flex items-center justify-between" : "hidden items-center justify-between lg:flex"}>
                 <div className="flex gap-2">
                     <Badge variant={kind === "all" ? "default" : "outline"} className="cursor-pointer" onClick={() => setKind("all")}>
                         全部
@@ -302,14 +323,14 @@ export function WorkbenchPage() {
                 </Badge>
             </div>
 
-            <div className="grid min-h-0 flex-1 grid-cols-1 gap-3 md:grid-cols-[320px_1fr_320px]">
-                <Card className="min-h-0 overflow-hidden py-0">
+            <div className="grid min-h-0 min-w-0 flex-1 grid-cols-[minmax(0,1fr)] gap-3 lg:grid-cols-[minmax(0,240px)_minmax(0,1fr)_minmax(0,240px)] xl:grid-cols-[320px_minmax(0,1fr)_320px]">
+                <Card className={`min-h-0 min-w-0 overflow-hidden py-0 ${mobilePane === "list" ? "" : "hidden lg:flex"}`}>
                     <div className="flex h-full flex-col">
                         <div className="border-b p-3 space-y-2">
                             <div className="flex items-center justify-between">
-                                <div className="text-xs font-semibold uppercase text-muted-foreground">
+                                <h2 ref={listHeading} tabIndex={-1} className="text-xs font-semibold text-muted-foreground outline-none">
                                     会话 ({filteredChats.length})
-                                </div>
+                                </h2>
                                 <Button
                                     variant="ghost"
                                     size="sm"
@@ -335,8 +356,8 @@ export function WorkbenchPage() {
                             {visibleChats.map((c) => (
                                 <button
                                     key={c.id}
-                                    onClick={() => selectChat(c.id)}
-                                    className={`hover:bg-accent flex w-full flex-col gap-1 border-b px-3 py-2 text-left transition ${
+                                    onClick={() => { selectChat(c.id); showMobilePane("chat") }}
+                                    className={`hover:bg-accent flex w-full flex-col gap-1 border-b px-3 py-3 text-left lg:py-2 transition ${
                                         selectedId === c.id ? "bg-accent" : ""
                                     }`}
                                 >
@@ -379,17 +400,23 @@ export function WorkbenchPage() {
                         </div>
                     </div>
                 </Card>
-                <Card className="min-h-0 overflow-hidden py-0">
+                <Card className={`min-h-0 min-w-0 overflow-hidden py-0 ${mobilePane === "chat" ? "" : "hidden lg:flex"}`}>
                     <div className="flex h-full flex-col">
-                        <div className="flex items-center justify-between border-b px-4 py-2">
-                            <div className="text-sm font-medium">
+                        <div className="flex min-w-0 items-center gap-1 border-b px-2 py-1 lg:px-4 lg:py-2">
+                            <Button variant="ghost" size="icon" className="size-10 shrink-0 lg:hidden" onClick={() => showMobilePane("list")} aria-label="返回会话列表">
+                                <ArrowLeft className="size-4" />
+                            </Button>
+                            <h2 ref={chatHeading} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-medium outline-none">
                                 {selectedId ? chats.find((c) => c.id === selectedId)?.name || "会话" : "请选择会话"}
-                            </div>
-                            <Button variant="ghost" size="sm" onClick={loadChats}>
+                            </h2>
+                            <Button variant="outline" size="sm" className="h-10 shrink-0 lg:hidden" onClick={() => showMobilePane("assistant")} disabled={!selectedId}>
+                                订单与助手
+                            </Button>
+                            <Button variant="ghost" size="sm" className="hidden lg:inline-flex" onClick={loadChats}>
                                 <RefreshCw className="mr-1 size-3" /> 刷新
                             </Button>
                         </div>
-                        <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-4">
+                        <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 sm:p-4">
                             {!selectedId && <p className="text-muted-foreground text-sm">请从左侧选择一个会话</p>}
                             {!loadingChat &&
                                 messages.map((m) => {
@@ -414,14 +441,14 @@ export function WorkbenchPage() {
                                                     displayName.charAt(0)
                                                 )}
                                             </div>
-                                            <div className="max-w-[75%]">
+                                            <div className="min-w-0 max-w-[84%] sm:max-w-[75%]">
                                                 <div className="text-muted-foreground mb-0.5 text-[10px]">
                                                     {displayName} · {new Date(m.send_time).toLocaleString("zh-CN", { hour12: false })}
                                                 </div>
                                                 <div className="rounded-lg bg-muted px-3 py-2 text-sm text-foreground whitespace-pre-wrap break-all relative">
                                                 {m.msg_type === "image" && m.content && m.content.startsWith("/api/media/") ? (
                                                         <a href={m.content} target="_blank" rel="noopener noreferrer">
-                                                            <img src={m.content} alt="图片" className="max-w-[280px] max-h-[200px] rounded cursor-pointer hover:opacity-90 transition" />
+                                                            <img src={m.content} alt="图片" className="max-h-[200px] max-w-full rounded cursor-pointer hover:opacity-90 transition sm:max-w-[280px]" />
                                                         </a>
                                                     ) : showTruncated ? (
                                                         <>
@@ -462,12 +489,15 @@ export function WorkbenchPage() {
                         </div>
                     </div>
                 </Card>
-                <Card className="min-h-0 overflow-hidden py-0">
+                <Card className={`min-h-0 min-w-0 overflow-hidden py-0 ${mobilePane === "assistant" ? "" : "hidden lg:flex"}`}>
                     <div className="flex h-full flex-col">
-                        <div className="flex items-center justify-between border-b px-3 py-2">
-                            <div className="flex items-center gap-2 text-sm font-medium">
+                        <div className="flex items-center gap-1 border-b px-2 py-1 lg:px-3 lg:py-2">
+                            <Button variant="ghost" size="icon" className="size-10 shrink-0 lg:hidden" onClick={() => showMobilePane("chat")} aria-label="返回会话消息">
+                                <ArrowLeft className="size-4" />
+                            </Button>
+                            <h2 ref={assistantHeading} tabIndex={-1} className="flex min-w-0 flex-1 items-center gap-2 text-sm font-medium outline-none">
                                 <Sparkles className="text-primary size-4" /> 订单与助手
-                            </div>
+                            </h2>
                             {activeOrder?.cancelled_at ? (
                                 <Badge variant="destructive">已取消</Badge>
                             ) : null}
