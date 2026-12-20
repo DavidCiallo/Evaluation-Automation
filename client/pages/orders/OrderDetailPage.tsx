@@ -16,6 +16,8 @@ import { Button } from "@/client/components/ui/button"
 import { Skeleton } from "@/client/components/ui/skeleton"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/client/components/ui/dialog"
 import { Input } from "@/client/components/ui/input"
+import { Label } from "@/client/components/ui/label"
+import { Textarea } from "@/client/components/ui/textarea"
 import { ConversationDTO } from "../../../shared/modules/conversation/conversation.entity"
 import { accountPoolApi, conversationApi, jobApi, orderApi, workbenchApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
@@ -155,6 +157,10 @@ export function OrderDetailPage() {
     const [loadingMessages, setLoadingMessages] = useState(false)
     const [remark, setRemark] = useState("")
     const [busy, setBusy] = useState(false)
+    const [statusDialog, setStatusDialog] = useState<"cancel" | "reopen" | null>(null)
+    const [statusReason, setStatusReason] = useState("")
+    const [statusError, setStatusError] = useState("")
+    const statusButton = useRef<HTMLButtonElement>(null)
     const [selForm, setSelForm] = useState<FormAssignment | null>(null)
     const [job, setJob] = useState<JobDTO | null>(null)
     const [jobPending, setJobPending] = useState(false)
@@ -551,6 +557,40 @@ export function OrderDetailPage() {
         }
     }
 
+    const openStatusDialog = (action: "cancel" | "reopen") => {
+        setStatusReason("")
+        setStatusError("")
+        setStatusDialog(action)
+    }
+
+    const submitStatusChange = async () => {
+        if (!order || !statusDialog || busy) return
+        const action = statusDialog
+        const note = statusReason.trim()
+        if (action === "cancel" && !note) return
+        setBusy(true)
+        setStatusError("")
+        try {
+            const apply = action === "cancel" ? orderApi.cancel : orderApi.reopen
+            const response = await apply({ id: order.id, note, auth })
+            if (!response.success || !response.data?.order) {
+                throw new Error(response.message || "未收到更新后的订单")
+            }
+            const updated = response.data.order
+            if (Boolean(updated.cancelled_at) !== (action === "cancel")) {
+                throw new Error("订单状态未更新，请刷新后重试")
+            }
+            orderRequest.current++
+            setOrder(updated)
+            setStatusDialog(null)
+            toast.success(action === "cancel" ? "订单已取消" : "订单已恢复")
+        } catch (error) {
+            setStatusError(error instanceof Error ? error.message : "请求失败，请重试")
+        } finally {
+            setBusy(false)
+        }
+    }
+
     if (loading) return <Skeleton className="h-96 w-full" />
     if (!order) return <p className="text-muted-foreground">订单未找到</p>
 
@@ -654,56 +694,16 @@ export function OrderDetailPage() {
                         合并订单
                     </Button>
                 )}
-                {order.cancelled_at ? (
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={busy}
-                        onClick={async () => {
-                            const reason = window.prompt("恢复该订单的原因（可留空）") 
-                            if (reason === null) return
-                            setBusy(true)
-                            try {
-                                await orderApi.reopen({ id: order.id, note: reason, auth })
-                                toast.success("订单已恢复")
-                                load()
-                            } catch (e: any) {
-                                toast.error(`恢复失败: ${e?.message || ""}`)
-                            } finally {
-                                setBusy(false)
-                            }
-                        }}
-                    >
-                        恢复订单
-                    </Button>
-                ) : (
-                    <Button
-                        variant="ghost"
-                        size="sm"
-                        className="text-destructive"
-                        disabled={busy}
-                        onClick={async () => {
-                            const reason = window.prompt("取消该订单的原因（必填）")
-                            if (reason === null) return
-                            if (!reason.trim()) {
-                                toast.error("必须填写取消原因")
-                                return
-                            }
-                            setBusy(true)
-                            try {
-                                await orderApi.cancel({ id: order.id, note: reason.trim(), auth })
-                                toast.success("订单已取消")
-                                load()
-                            } catch (e: any) {
-                                toast.error(`取消失败: ${e?.message || ""}`)
-                            } finally {
-                                setBusy(false)
-                            }
-                        }}
-                    >
-                        取消订单
-                    </Button>
-                )}
+                <Button
+                    ref={statusButton}
+                    variant={order.cancelled_at ? "outline" : "ghost"}
+                    size="sm"
+                    className={order.cancelled_at ? undefined : "text-destructive hover:text-destructive"}
+                    disabled={busy}
+                    onClick={() => openStatusDialog(order.cancelled_at ? "reopen" : "cancel")}
+                >
+                    {order.cancelled_at ? "恢复订单" : "取消订单"}
+                </Button>
             </div>
 
             {hasUrgentAlerts && (
@@ -1192,6 +1192,62 @@ export function OrderDetailPage() {
                     )}
                 </CardContent>
             </Card>
+
+            <Dialog open={statusDialog !== null} onOpenChange={(open) => {
+                if (!open && !busy) setStatusDialog(null)
+            }}>
+                <DialogContent
+                    className="sm:max-w-md"
+                    showCloseButton={!busy}
+                    onCloseAutoFocus={(event) => {
+                        event.preventDefault()
+                        statusButton.current?.focus()
+                    }}
+                >
+                    <DialogHeader>
+                        <DialogTitle>{statusDialog === "reopen" ? "恢复订单" : "取消订单"}</DialogTitle>
+                        <DialogDescription>
+                            {statusDialog === "reopen"
+                                ? "恢复后，这笔订单将回到在办列表。"
+                                : "取消后，这笔订单将移到已取消列表，可从详情页恢复。"}
+                        </DialogDescription>
+                    </DialogHeader>
+                    <form className="space-y-4" onSubmit={(event) => {
+                        event.preventDefault()
+                        void submitStatusChange()
+                    }}>
+                        <div className="space-y-2">
+                            <Label htmlFor={stageIdPrefix + "-status-reason"}>
+                                {statusDialog === "reopen" ? "恢复原因（选填）" : "取消原因（必填）"}
+                            </Label>
+                            <Textarea
+                                id={stageIdPrefix + "-status-reason"}
+                                placeholder={statusDialog === "reopen" ? "填写恢复原因" : "例如：客户申请取消，已确认无需继续办理"}
+                                value={statusReason}
+                                disabled={busy}
+                                required={statusDialog === "cancel"}
+                                onChange={(event) => {
+                                    setStatusReason(event.target.value)
+                                    setStatusError("")
+                                }}
+                            />
+                            {statusError && <p role="alert" className="text-destructive break-words text-sm">{statusError}</p>}
+                        </div>
+                        <DialogFooter>
+                            <Button type="button" variant="outline" disabled={busy} onClick={() => setStatusDialog(null)}>
+                                返回
+                            </Button>
+                            <Button
+                                type="submit"
+                                variant={statusDialog === "cancel" ? "destructive" : "default"}
+                                disabled={busy || (statusDialog === "cancel" && !statusReason.trim())}
+                            >
+                                {busy ? "提交中…" : statusDialog === "reopen" ? "确认恢复" : "确认取消"}
+                            </Button>
+                        </DialogFooter>
+                    </form>
+                </DialogContent>
+            </Dialog>
 
             <Dialog open={mergeOpen} onOpenChange={(o) => !merging && setMergeOpen(o)}>
                 <DialogContent className="max-w-2xl">
