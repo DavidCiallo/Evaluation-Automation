@@ -27,6 +27,7 @@ import { Button } from "@/client/components/ui/button"
 import { toast } from "@/client/components/ui/sonner"
 import { metricApi, configApi } from "@/client/api/instance"
 import { getAuth } from "@/client/methods/auth"
+import { cn } from "@/client/lib/utils"
 
 type Overview = {
     today_volume: number
@@ -139,6 +140,7 @@ export function DashboardPage() {
     const [loading, setLoading] = useState(true)
     const [opsDigest, setOpsDigest] = useState<OpsDigest | null>(null)
     const [opsLoading, setOpsLoading] = useState(true)
+    const [showAllAlerts, setShowAllAlerts] = useState(false)
     const [opsError, setOpsError] = useState(false)
     const [scanningSla, setScanningSla] = useState(false)
     const [scanEventId, setScanEventId] = useState<string | null>(null)
@@ -217,6 +219,8 @@ export function DashboardPage() {
     const urgentAppointments = opsDigest?.urgent_appointments ?? []
     const stalledOrders = opsDigest?.stalled_orders ?? []
     const urgentTotal = urgentAppointments.length + visaAlerts.length
+    const visibleStalledOrders = stalledOrders.slice(0, 6)
+    const alertCount = urgentTotal + visibleStalledOrders.length
     const doneEvents24h = opsError ? "—" : opsDigest?.done_events_24h ?? 0
     const failedEvents24h = opsDigest?.failed_events_24h ?? 0
     const activePipelines = opsError ? "—" : opsDigest?.active_pipelines ?? 0
@@ -251,8 +255,8 @@ export function DashboardPage() {
     }, [auth, trendRange, trendMetric, sort])
 
     return (
-        <div className="space-y-6">
-            <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
+        <div className="min-w-0 space-y-4 sm:space-y-6">
+            <div className="grid grid-cols-2 gap-2 sm:gap-4 lg:grid-cols-4">
                 <KpiCard
                     title="今日咨询量"
                     value={overview ? String(overview.today_volume) : undefined}
@@ -281,10 +285,10 @@ export function DashboardPage() {
 
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 <Card>
-                    <CardHeader className="pb-3">
-                        <div className="flex items-center justify-between gap-2">
+                    <CardHeader className="px-4 pb-3 sm:px-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                             <div className="flex items-center gap-2 min-w-0">
-                                <CardTitle className="truncate text-base">订单 SLA 预警与急单</CardTitle>
+                                <CardTitle className="text-base">订单 SLA 预警与急单</CardTitle>
                                 <Badge
                                     variant={urgentTotal > 0 ? "destructive" : "secondary"}
                                     className="shrink-0"
@@ -295,7 +299,7 @@ export function DashboardPage() {
                             <Button
                                 size="sm"
                                 variant="outline"
-                                className="h-8 shrink-0 gap-1.5 text-xs"
+                                className="h-10 shrink-0 gap-1.5 text-xs sm:h-8"
                                 onClick={handleRunScan}
                                 disabled={scanningSla}
                             >
@@ -309,7 +313,7 @@ export function DashboardPage() {
                         </div>
                         <CardDescription>使馆预警、临期递签与滞留订单实时雷达</CardDescription>
                     </CardHeader>
-                    <CardContent className="max-h-72 space-y-2 overflow-y-auto">
+                    <CardContent className="space-y-2 px-4 sm:max-h-72 sm:overflow-y-auto sm:px-6">
                         {opsLoading && !opsDigest ? (
                             <>
                                 <Skeleton className="h-11 w-full" />
@@ -329,15 +333,15 @@ export function DashboardPage() {
                                         <Link
                                             key={`va-${item.order_id}-${idx}`}
                                             to={`/orders/${item.order_id}`}
-                                            className="hover:bg-accent flex items-center gap-2.5 rounded-md border border-red-200/70 bg-red-50/40 px-3 py-2 text-sm transition-colors dark:border-red-900/50 dark:bg-red-950/20"
+                                            className={cn("hover:bg-accent flex min-h-12 items-center gap-2.5 rounded-md border border-red-200/70 bg-red-50/40 px-3 py-2 text-sm transition-colors dark:border-red-900/50 dark:bg-red-950/20", !showAllAlerts && idx >= 4 && "max-sm:hidden")}
                                         >
                                             <span className="inline-flex shrink-0 items-center rounded-full bg-red-100 px-2 py-0.5 text-xs font-medium text-red-700 dark:bg-red-900/60 dark:text-red-300">
                                                 使馆预警
                                             </span>
                                             <div className="min-w-0 flex-1">
-                                                <p className="truncate font-medium">{item.order_name || item.order_id}</p>
+                                                <p className="[overflow-wrap:anywhere] font-medium sm:truncate">{item.order_name || item.order_id}</p>
                                                 {alertText && (
-                                                    <p className="text-muted-foreground truncate text-xs">{alertText}</p>
+                                                    <p className="text-muted-foreground [overflow-wrap:anywhere] text-xs sm:truncate">{alertText}</p>
                                                 )}
                                             </div>
                                             <ArrowUpRight className="text-muted-foreground size-4 shrink-0" />
@@ -350,7 +354,7 @@ export function DashboardPage() {
                                         <Link
                                             key={`ua-${item.order_id}-${idx}`}
                                             to={`/orders/${item.order_id}`}
-                                            className="hover:bg-accent flex items-center gap-2.5 rounded-md border px-3 py-2 text-sm transition-colors"
+                                            className={cn("hover:bg-accent flex min-h-12 items-center gap-2.5 rounded-md border px-3 py-2 text-sm transition-colors", !showAllAlerts && visaAlerts.length + idx >= 4 && "max-sm:hidden")}
                                         >
                                             <span
                                                 className={
@@ -362,26 +366,26 @@ export function DashboardPage() {
                                                 距递签 {item.days_left} 天
                                             </span>
                                             <div className="min-w-0 flex-1">
-                                                <p className="truncate font-medium">{item.order_name || item.order_id}</p>
+                                                <p className="[overflow-wrap:anywhere] font-medium sm:truncate">{item.order_name || item.order_id}</p>
                                                 {item.actual_place && (
-                                                    <p className="text-muted-foreground truncate text-xs">{item.actual_place}</p>
+                                                    <p className="text-muted-foreground [overflow-wrap:anywhere] text-xs sm:truncate">{item.actual_place}</p>
                                                 )}
                                             </div>
                                             <ArrowUpRight className="text-muted-foreground size-4 shrink-0" />
                                         </Link>
                                     )
                                 })}
-                                {stalledOrders.slice(0, 6).map((item, idx) => (
+                                {visibleStalledOrders.map((item, idx) => (
                                 <Link
                                     key={`st-${item.order_id}-${idx}`}
                                     to={`/orders/${item.order_id}`}
-                                    className="hover:bg-accent flex items-center gap-2.5 rounded-md border px-3 py-2 text-sm transition-colors"
+                                    className={cn("hover:bg-accent flex min-h-12 items-center gap-2.5 rounded-md border px-3 py-2 text-sm transition-colors", !showAllAlerts && urgentTotal + idx >= 4 && "max-sm:hidden")}
                                 >
                                     <span className="inline-flex shrink-0 items-center rounded-full bg-amber-100/80 px-2 py-0.5 text-xs font-medium text-amber-800 dark:bg-zinc-800 dark:text-amber-300">
                                         滞留 {item.dwell_hours > 48 ? `${Math.floor(item.dwell_hours / 24)} 天` : `${item.dwell_hours} 小时`}
                                     </span>
                                     <div className="min-w-0 flex-1">
-                                        <p className="truncate font-medium">{item.order_name || item.order_id}</p>
+                                        <p className="[overflow-wrap:anywhere] font-medium sm:truncate">{item.order_name || item.order_id}</p>
                                         {item.stage_id && (
                                             <p className="text-muted-foreground truncate text-xs">
                                                 {ORDER_STAGE_LABEL[item.stage_id] || item.stage_id}
@@ -391,6 +395,17 @@ export function DashboardPage() {
                                     <ArrowUpRight className="text-muted-foreground size-4 shrink-0" />
                                 </Link>
                             ))}
+                            {alertCount > 4 && (
+                                <Button
+                                    type="button"
+                                    variant="ghost"
+                                    className="h-10 w-full sm:hidden"
+                                    aria-expanded={showAllAlerts}
+                                    onClick={() => setShowAllAlerts((previous) => !previous)}
+                                >
+                                    {showAllAlerts ? "收起预警" : `查看其余 ${alertCount - 4} 条预警`}
+                                </Button>
+                            )}
                             </>
                         ) : (
                             <div className="flex flex-col items-center justify-center gap-1.5 rounded-md border border-emerald-200/70 bg-emerald-50/40 py-8 text-center dark:border-emerald-900/50 dark:bg-emerald-950/20">
@@ -404,8 +419,8 @@ export function DashboardPage() {
                 </Card>
 
                 <Card>
-                    <CardHeader className="pb-3">
-                        <div className="flex items-center justify-between gap-2">
+                    <CardHeader className="px-4 pb-3 sm:px-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
                             <CardTitle className="flex items-center gap-1.5 text-base">
                                 <Zap className="text-primary size-4 shrink-0" />
                                 自动化引擎健康
@@ -432,8 +447,8 @@ export function DashboardPage() {
                         {opsDigest?.mail_bridge_error && (
                             <p className="rounded-md border border-amber-300 px-3 py-2 text-sm">{opsDigest.mail_bridge_error}</p>
                         )}
-                        <div className="grid grid-cols-3 gap-3">
-                            <div className="rounded-md border p-3">
+                        <div className="grid grid-cols-3 gap-1.5 sm:gap-3">
+                            <div className="min-w-0 rounded-md border p-2 sm:p-3">
                                 <p className="text-muted-foreground text-xs">24h 已处理事件</p>
                                 {opsLoading && !opsDigest ? (
                                     <Skeleton className="mt-1.5 h-7 w-12" />
@@ -471,7 +486,7 @@ export function DashboardPage() {
                                     </p>
                                 )}
                             </div>
-                            <div className="rounded-md border p-3">
+                            <div className="min-w-0 rounded-md border p-2 sm:p-3">
                                 <p className="text-muted-foreground text-xs">运行中流水线</p>
                                 {opsLoading && !opsDigest ? (
                                     <Skeleton className="mt-1.5 h-7 w-12" />
@@ -508,7 +523,7 @@ export function DashboardPage() {
             </div>
 
             <div className="grid gap-4 lg:grid-cols-3">
-                <Card className="lg:col-span-2">
+                <Card className="min-w-0 lg:col-span-2">
                     <CardHeader>
                         <CardTitle>趋势</CardTitle>
                         <CardDescription>近 {trendRange === "30d" ? "30 天" : "7 天"} 数据变化</CardDescription>
@@ -540,8 +555,8 @@ export function DashboardPage() {
                             </div>
                         </div>
                     </CardHeader>
-                    <CardContent className="flex flex-1 flex-col">
-                        <div className="flex min-h-80 flex-1 gap-2">
+                    <CardContent className="flex min-w-0 flex-1 flex-col px-4 sm:px-6">
+                        <div className="flex min-h-48 flex-1 gap-1 sm:min-h-80 sm:gap-2">
                             {trend.length === 0 ? (
                                 <Skeleton className="h-full w-full" />
                             ) : (
@@ -556,12 +571,12 @@ export function DashboardPage() {
                                                     className="bg-primary/80 hover:bg-primary relative w-full rounded-t-md transition-all"
                                                     style={{ height: `${(p.value / maxTrend) * 100}%`, minHeight: 2 }}
                                                 >
-                                                    <div className="pointer-events-none absolute bottom-full left-1/2 z-10 -translate-x-1/2 rounded bg-foreground px-2 py-1 text-xs text-background opacity-0 transition-opacity group-hover:opacity-100 whitespace-nowrap mb-1">
+                                                    <div className="pointer-events-none absolute bottom-full hidden sm:block left-1/2 z-10 -translate-x-1/2 rounded bg-foreground px-2 py-1 text-xs text-background opacity-0 transition-opacity group-hover:opacity-100 whitespace-nowrap mb-1">
                                                         {p.date} · {label}
                                                     </div>
                                                 </div>
                                             </div>
-                                            <span className="text-muted-foreground truncate text-[10px]">{p.date}</span>
+                                            <span className="text-muted-foreground w-full truncate text-center text-[9px] sm:text-[10px]" title={p.date}><span className="sm:hidden">{p.date.slice(-5)}</span><span className="hidden sm:inline">{p.date}</span></span>
                                         </div>
                                     )
                                 })
@@ -575,7 +590,7 @@ export function DashboardPage() {
                         <CardTitle>异常预警</CardTitle>
                         <CardDescription>首响 &gt; 5 分钟的会话</CardDescription>
                     </CardHeader>
-                    <CardContent className="h-80 space-y-2 overflow-y-auto">
+                    <CardContent className="space-y-2 px-4 sm:h-80 sm:overflow-y-auto sm:px-6">
                         {anomalies.length === 0 && !loading && (
                             <p className="text-muted-foreground text-sm">无异常</p>
                         )}
@@ -605,7 +620,7 @@ export function DashboardPage() {
                 <CardHeader>
                     <CardTitle>客服排行榜</CardTitle>
                     <CardDescription>基于 7 天数据</CardDescription>
-                    <div className="mt-2 flex gap-2">
+                    <div className="mt-2 flex flex-wrap gap-2">
                         {(["rate30", "frt", "art"] as const).map((s) => (
                             <Badge
                                 key={s}
@@ -618,8 +633,30 @@ export function DashboardPage() {
                         ))}
                     </div>
                 </CardHeader>
-                <CardContent>
-                    <div className="overflow-x-auto">
+                <CardContent className="px-4 sm:px-6">
+                    <div className="space-y-2 sm:hidden">
+                        {agents.length === 0 && (
+                            loading ? <Skeleton className="h-20 w-full" /> : <p className="text-muted-foreground py-4 text-center text-sm">暂无数据</p>
+                        )}
+                        {agents.map((agent, index) => (
+                            <div key={agent.agent_id} className="space-y-2 rounded-md border p-3">
+                                <div className="flex items-start gap-2">
+                                    <span className="text-muted-foreground shrink-0 text-xs">{index + 1}.</span>
+                                    <span className="min-w-0 flex-1 text-sm font-medium [overflow-wrap:anywhere]">{agent.agent_name}</span>
+                                    <Badge variant={agent.rate30 >= 80 ? "default" : agent.rate30 >= 50 ? "secondary" : "destructive"}>
+                                        即时 {agent.rate30}%
+                                    </Badge>
+                                </div>
+                                <dl className="grid grid-cols-2 gap-x-2 gap-y-1 text-xs">
+                                    <div className="flex flex-wrap gap-x-1"><dt className="text-muted-foreground">FRT</dt><dd>{fmtSec(agent.frt_avg_sec)}</dd></div>
+                                    <div className="flex flex-wrap gap-x-1"><dt className="text-muted-foreground">ART</dt><dd>{fmtSec(agent.art_avg_sec)}</dd></div>
+                                    <div className="flex flex-wrap gap-x-1"><dt className="text-muted-foreground">会话</dt><dd>{agent.conversations}</dd></div>
+                                    <div className="flex flex-wrap gap-x-1"><dt className="text-muted-foreground">回复</dt><dd>{agent.messages_handled}</dd></div>
+                                </dl>
+                            </div>
+                        ))}
+                    </div>
+                    <div className="hidden overflow-x-auto sm:block">
                         <table className="w-full text-sm">
                             <thead>
                                 <tr className="text-muted-foreground border-b text-left">
@@ -700,20 +737,20 @@ function KpiCard({
     hint?: string
 }) {
     return (
-        <Card>
-            <CardHeader>
+        <Card className="min-w-0 gap-0 py-3 sm:gap-6 sm:py-6">
+            <CardHeader className="px-3 sm:px-6">
                 <div className="flex items-center justify-between">
-                    <CardDescription>{title}</CardDescription>
-                    <div className="bg-muted text-muted-foreground flex size-8 items-center justify-center rounded-md">
+                    <CardDescription className="text-xs sm:text-sm">{title}</CardDescription>
+                    <div className="bg-muted text-muted-foreground flex size-6 shrink-0 items-center sm:size-8 justify-center rounded-md">
                         <Icon className="size-4" />
                     </div>
                 </div>
-                <CardTitle className="text-3xl">
+                <CardTitle className="text-xl tabular-nums sm:text-3xl">
                     {value === undefined ? <Skeleton className="h-9 w-16" /> : value}
                 </CardTitle>
                 {hint && <p className="text-muted-foreground text-xs">{hint}</p>}
             </CardHeader>
-            <CardContent />
+            <CardContent className="hidden sm:block" />
         </Card>
     )
 }
