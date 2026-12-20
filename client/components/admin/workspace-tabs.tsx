@@ -52,9 +52,10 @@ function tabId(path: string) {
   return `workspace-tab-${encodeURIComponent(path)}`
 }
 
-function WorkspacePane({ location, active, setTitle, children }: {
+function WorkspacePane({ location, active, navigationOpen, setTitle, children }: {
   location: Location
   active: boolean
+  navigationOpen: boolean
   setTitle: (path: string, title: string) => void
   children: ReactNode
 }) {
@@ -77,14 +78,14 @@ function WorkspacePane({ location, active, setTitle, children }: {
 
   return (
     <Activity mode={active ? "visible" : "hidden"}>
-      <div className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
+      <div inert={navigationOpen} className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col">
         <section
           ref={pane}
           id={`${tabId(path)}-panel`}
           role="tabpanel"
           tabIndex={active ? 0 : -1}
           aria-labelledby={tabId(path)}
-          className="bg-muted/30 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-4 sm:p-6"
+          className="bg-muted/30 flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto p-3 sm:p-4 lg:p-6"
           onScroll={(event) => { if (active) scrollTop.current = event.currentTarget.scrollTop }}
         >
           <TabActiveContext.Provider value={isActive}>
@@ -101,7 +102,11 @@ function WorkspacePane({ location, active, setTitle, children }: {
   )
 }
 
-export function WorkspaceTabs({ children, navigationOverlay }: { children: ReactNode; navigationOverlay?: ReactNode }) {
+export function WorkspaceTabs({ children, navigationOverlay, onSelectTab }: {
+  children: ReactNode
+  navigationOverlay?: ReactNode
+  onSelectTab?: () => void
+}) {
   const location = useLocation()
   const navigate = useNavigate()
   const currentPath = tabKey(location)
@@ -157,6 +162,7 @@ export function WorkspaceTabs({ children, navigationOverlay }: { children: React
   }, [])
 
   function selectTab(tab: Location, replace = false) {
+    onSelectTab?.()
     if (tabKey(tab) === currentPath) return
     const { pathname, search, hash, state } = tab
     navigate({ pathname, search, hash }, { state, replace })
@@ -181,7 +187,7 @@ export function WorkspaceTabs({ children, navigationOverlay }: { children: React
 
   return (
     <>
-      <div ref={tabList} role="tablist" aria-label="工作区标签页" className="bg-muted/40 flex shrink-0 items-end gap-1 overflow-x-auto border-b px-2 pt-2 sm:px-4">
+      <div ref={tabList} role="tablist" aria-label="工作区标签页" className="bg-muted/40 flex shrink-0 items-end gap-1 overflow-x-auto border-b px-2 pt-1.5 md:px-4 md:pt-2">
         {tabs.map((tab, index) => {
           const path = tabKey(tab)
           const active = path === currentPath
@@ -202,7 +208,7 @@ export function WorkspaceTabs({ children, navigationOverlay }: { children: React
                 aria-controls={`${tabId(path)}-panel`}
                 tabIndex={active ? 0 : -1}
                 title={title}
-                className={cn("flex h-9 min-w-0 items-center gap-1.5 px-3", !home && "pr-1", active && "font-medium")}
+                className={cn("flex h-8 min-w-0 items-center md:h-9 gap-1.5 px-3", !home && "pr-1", active && "font-medium")}
                 onClick={() => selectTab(tab)}
                 onKeyDown={(event) => {
                   let next: number
@@ -244,7 +250,7 @@ export function WorkspaceTabs({ children, navigationOverlay }: { children: React
       </div>
       <main className="relative isolate flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {tabs.map((tab) => (
-          <WorkspacePane key={tabKey(tab)} location={tab} active={tabKey(tab) === currentPath} setTitle={setTitle}>
+          <WorkspacePane key={tabKey(tab)} location={tab} active={tabKey(tab) === currentPath} navigationOpen={Boolean(navigationOverlay)} setTitle={setTitle}>
             {children}
           </WorkspacePane>
         ))}

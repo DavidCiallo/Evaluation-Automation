@@ -3,7 +3,7 @@ import type { ReactNode } from "react"
 import { useLocation } from "react-router-dom"
 import { WorkspaceTabs } from "./workspace-tabs"
 
-import { DesktopSidebar, MobileSidebar } from "@/client/components/admin/sidebar"
+import { DesktopSidebar, MobileNavigation, MobilePageMenu } from "@/client/components/admin/sidebar"
 import { Topbar } from "@/client/components/admin/topbar"
 
 export function AdminLayout({ children }: { children: ReactNode }) {
@@ -19,21 +19,29 @@ export function AdminLayout({ children }: { children: ReactNode }) {
     return () => desktop.removeEventListener("change", closeOnDesktop)
   }, [])
 
-  function closeMobileNav() {
+  function closeMobileMenu() {
     setMobileOpen(false)
-    document.getElementById("mobile-nav-toggle")?.focus()
+    document.getElementById("mobile-more-toggle")?.focus()
   }
 
   return (
-    <div className="bg-background flex h-screen w-full overflow-hidden">
+    <div className="bg-background flex h-dvh w-full overflow-hidden">
       <DesktopSidebar />
       <div className="flex min-w-0 flex-1 flex-col overflow-hidden">
-        <Topbar mobileNavOpen={mobileOpen} onToggleMobileNav={() => setMobileOpen((open) => !open)} />
-        <WorkspaceTabs navigationOverlay={mobileOpen ? (
-          <MobileSidebar onNavigate={() => setMobileOpen(false)} onClose={closeMobileNav} />
-        ) : null}>
+        <Topbar />
+        <WorkspaceTabs
+          onSelectTab={() => setMobileOpen(false)}
+          navigationOverlay={mobileOpen ? (
+            <MobilePageMenu onNavigate={() => setMobileOpen(false)} onClose={closeMobileMenu} />
+          ) : null}
+        >
           {children}
         </WorkspaceTabs>
+        <MobileNavigation
+          moreOpen={mobileOpen}
+          onToggleMore={() => setMobileOpen((open) => !open)}
+          onNavigate={() => setMobileOpen(false)}
+        />
       </div>
     </div>
   )
