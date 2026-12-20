@@ -107,7 +107,7 @@ export function msToPercent(
     return Math.min((Math.asinh(ms / timeScale) / Math.asinh(1)) * maxPct, maxPct)
 }
 
-function useTrackWidth(ref: React.RefObject<HTMLElement | null>): number {
+function useTrackWidth(ref: React.RefObject<HTMLElement | null>, hasStages: boolean, showTime: boolean): number {
     const [w, setW] = useState(0)
     useEffect(() => {
         const el = ref.current
@@ -117,7 +117,7 @@ function useTrackWidth(ref: React.RefObject<HTMLElement | null>): number {
         const ro = new ResizeObserver(read)
         ro.observe(el)
         return () => ro.disconnect()
-    }, [ref])
+    }, [ref, hasStages, showTime])
     return w
 }
 
@@ -223,6 +223,25 @@ function StageNode({ stage, compact = false, showTime = false, cancelledHere = f
     )
 }
 
+function MobileStageGrid({ stages, compact, stoppedAt, className = "" }: {
+    stages: OrderStageView[]
+    compact: boolean
+    stoppedAt: string | null
+    className?: string
+}) {
+    return (
+        <div className={`grid grid-cols-3 gap-x-2 gap-y-3 sm:hidden ${className}`}>
+            {stages.map((stage) => (
+                <div key={stage.id} className="flex min-w-0 flex-col items-center gap-1 text-center">
+                    <StageNode stage={stage} compact={compact} showTime cancelledHere={stage.id === stoppedAt} />
+                    <span className={`text-xs ${timeLabelClass(stage)}`}>{stage.label}</span>
+                    {fmtStageSub(stage) && <span className="text-muted-foreground text-[10px]">{fmtStageSub(stage)}</span>}
+                </div>
+            ))}
+        </div>
+    )
+}
+
 export function OrderStageBar({ stages, current, className = "", compact = false, showTime = false, stoppedAt = null, timeScale = { scaleMs: 60000, stageIndex: 0, total: 1 } }: {
     stages: OrderStageView[]
     current: string | null
@@ -232,15 +251,16 @@ export function OrderStageBar({ stages, current, className = "", compact = false
     stoppedAt?: string | null
     timeScale?: { scaleMs: number; stageIndex: number; total: number }
 }) {
+    const trackRef = useRef<HTMLDivElement>(null)
+    const hasStages = Boolean(stages?.length)
+    const trackPx = useTrackWidth(trackRef, hasStages, showTime)
     const isStopped = (s: OrderStageView) => stoppedAt != null && s.id === stoppedAt
-    if (!stages || stages.length === 0) return null
+    if (!hasStages) return null
 
     const currentStage = stages.find((s) => s.id === current)
     const currentGaps = currentStage?.requirements.filter((r) => !r.met) || []
 
     if (showTime) {
-        const trackRef = useRef<HTMLDivElement | null>(null)
-        const trackPx = useTrackWidth(trackRef)
         const cur = currentIndexOf(stages, current)
         const shown = stages.slice(0, cur + 1)
         const next = stages[cur + 1] || null
@@ -257,8 +277,8 @@ export function OrderStageBar({ stages, current, className = "", compact = false
         const lastPct = pcts[pcts.length - 1] ?? IN
         const nextPct = Math.min(lastPct + NEXT_STEP_PCT, 100 - IN)
         const dotR = trackPx > 0 ? (10 / trackPx) * 100 : 0
-        return (
-            <div className={`relative h-14 ${className}`} ref={trackRef}>
+        const desktopTrack = (
+            <div className={`relative hidden h-14 sm:block ${className}`} ref={trackRef}>
                 {shown.map((s, i) => (
                     <Fragment key={s.id}>
                         {i > 0 && (
@@ -317,17 +337,22 @@ export function OrderStageBar({ stages, current, className = "", compact = false
                 )}
             </div>
         )
+        return (
+            <>
+                <MobileStageGrid stages={next ? [...shown, next] : shown} compact={compact} stoppedAt={stoppedAt} className={className} />
+                {desktopTrack}
+            </>
+        )
     }
 
-    const trackRef2 = useRef<HTMLDivElement | null>(null)
-    const trackPx2 = useTrackWidth(trackRef2)
     const IN2 = TRACK_IN
     const step = stages.length > 1 ? (100 - IN2 * 2) / (stages.length - 1) : 0
     const pctOf = (i: number) => IN2 + step * i
-    const dotR2 = trackPx2 > 0 ? (10 / trackPx2) * 100 : 0
+    const dotR2 = trackPx > 0 ? (10 / trackPx) * 100 : 0
     return (
         <div className={`space-y-2 ${className}`}>
-            <div className="relative h-14" ref={trackRef2}>
+            <MobileStageGrid stages={stages} compact={compact} stoppedAt={stoppedAt} />
+            <div className="relative hidden h-14 sm:block" ref={trackRef}>
                 {stages.map((s, i) => (
                     <Fragment key={s.id}>
                         {i < stages.length - 1 && (

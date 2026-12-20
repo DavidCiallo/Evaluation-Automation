@@ -226,7 +226,7 @@ export function CasesPage() {
                                             <CardHeader className="pb-2">
                                                 <div className="flex items-start justify-between gap-2">
                                                     <div className="min-w-0">
-                                                        <div className="truncate font-semibold">
+                                                        <div className="break-words font-semibold sm:truncate">
                                                             {c.chat_name || "未命名工单"}
                                                         </div>
                                                         <div className="text-muted-foreground text-xs">
@@ -267,7 +267,7 @@ export function CasesPage() {
                                                             : `建议 ${c.group_count} 单`}
                                                     </span>
                                                 </div>
-                                                <div className="flex items-center justify-between">
+                                                <div className="flex flex-wrap items-center justify-between gap-1">
                                                     <span className="text-muted-foreground text-[11px]">
                                                         {new Date(c.create_time).toLocaleString("zh-CN", { hour12: false })}
                                                     </span>
