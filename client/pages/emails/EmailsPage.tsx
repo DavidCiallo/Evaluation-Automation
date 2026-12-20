@@ -1,3 +1,4 @@
+import "./email-management-table.css"
 import { useEffect, useRef, useState } from "react"
 import {
     Loader2, RefreshCw, Mail, MailPlus, ScanSearch, Wand2, Paperclip, Download, Search,
@@ -100,9 +101,9 @@ export function EmailsPage() {
     ]
 
     return (
-        <div className="flex min-h-[calc(100vh-8rem)] flex-col gap-3">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b pb-2">
-                <div className="flex flex-wrap items-center gap-1">
+        <div className="flex min-w-0 flex-1 flex-col gap-3 lg:min-h-[calc(100vh-8rem)]">
+            <div className="flex min-w-0 flex-col items-start gap-2 border-b pb-2 lg:flex-row lg:items-center lg:justify-between">
+                <div className="flex w-full min-w-0 items-center gap-1 overflow-x-auto pb-1 lg:w-auto lg:flex-wrap lg:overflow-visible lg:pb-0">
                     {tabs.map((t) => {
                         const Icon = t.icon
                         const active = activeTab === t.key
@@ -111,7 +112,8 @@ export function EmailsPage() {
                                 key={t.key}
                                 size="sm"
                                 variant={active ? "default" : "ghost"}
-                                className="h-8 gap-1.5 text-xs"
+                                className="h-10 shrink-0 gap-1.5 whitespace-nowrap text-xs lg:h-8"
+                                aria-pressed={active}
                                 onClick={() => setActiveTab(t.key)}
                             >
                                 <Icon className="size-3.5" />
@@ -347,10 +349,10 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
     const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
 
     return (
-        <div className="flex flex-1 flex-col gap-3">
+        <div className="flex min-w-0 flex-1 flex-col gap-3">
             {/* 顶部单行筛选栏（对齐线上 Email-Typer 视图） */}
             <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-52 flex-1">
+                <div className="relative min-w-0 basis-full sm:min-w-52 sm:flex-1">
                     <Search className="text-muted-foreground absolute left-2.5 top-1/2 size-4 -translate-y-1/2" />
                     <Input
                         className="h-9 pl-8 text-sm"
@@ -361,7 +363,8 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                 </div>
 
                 <select
-                    className="border-input bg-background h-9 min-w-48 max-w-xs rounded-md border px-2.5 text-sm"
+                    className="border-input bg-background h-10 min-w-0 flex-1 rounded-md border px-2.5 text-sm sm:h-9 sm:min-w-48 sm:max-w-xs"
+                    aria-label="收件邮箱"
                     value={selTo}
                     onChange={(e) => setSelTo(e.target.value)}
                 >
@@ -374,7 +377,8 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                 </select>
 
                 <select
-                    className="border-input bg-background h-9 w-32 rounded-md border px-2.5 text-sm"
+                    className="border-input bg-background h-10 w-28 rounded-md border px-2.5 text-sm sm:h-9 sm:w-32"
+                    aria-label="邮件内容筛选"
                     value={contentFilter}
                     onChange={(e) => setContentFilter(e.target.value as any)}
                 >
@@ -384,7 +388,7 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                     <option value="attachments">携带附件</option>
                 </select>
 
-                <div className="ml-auto flex items-center gap-1.5">
+                <div className="ml-auto flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto">
                     <Button
                         size="sm"
                         variant={onlyBlocked ? "destructive" : "outline"}
@@ -449,8 +453,74 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                 })}
             </div>
 
-            {/* 全宽表格（对齐线上 InboxTable） */}
-            <div className={`rounded-lg border bg-card shadow-xs transition-opacity ${loading ? "opacity-60" : ""}`}>
+            <div className={`min-w-0 rounded-lg border bg-card shadow-xs transition-opacity lg:hidden ${loading ? "opacity-60" : ""}`}>
+                <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5">
+                    <label className="flex min-h-9 items-center gap-2 text-xs">
+                        <input type="checkbox" className="accent-primary size-4" checked={allSelected} onChange={toggleSelectAll} />
+                        选择本页
+                    </label>
+                    {selected.size > 0 && (
+                        <Button size="sm" variant="outline" disabled={archiving} onClick={doArchiveSelected}>
+                            <Archive className="size-3.5" /> 归档 ({selected.size})
+                        </Button>
+                    )}
+                </div>
+                {emails.length === 0 && (
+                    <p className="text-muted-foreground px-3 py-8 text-center text-sm">
+                        {loading ? "加载中…" : "暂无邮件"}
+                    </p>
+                )}
+                <ul className="divide-y">
+                    {emails.map((email) => {
+                        const sender = parseEmailAddr(email.from)
+                        const recipient = parseEmailAddr(email.to)
+                        const subject = email.subject || "（无主题）"
+                        return (
+                            <li key={email.id} className="flex gap-2 px-3 py-2">
+                                <label className="flex min-h-11 min-w-9 items-start justify-center pt-2">
+                                    <input
+                                        type="checkbox"
+                                        className="accent-primary size-4"
+                                        aria-label={`选择邮件 ${subject}`}
+                                        checked={selected.has(email.id)}
+                                        onChange={() => toggleSelect(email.id)}
+                                    />
+                                </label>
+                                <div className="min-w-0 flex-1">
+                                    <button type="button" className="w-full min-w-0 space-y-0.5 rounded text-left" onClick={() => void openDetail(email)}>
+                                        <span className="flex min-w-0 items-center gap-2 text-xs">
+                                            <span className="min-w-0 flex-1 truncate font-medium">{sender.name || sender.email || "未知发件人"}</span>
+                                            <time className="text-muted-foreground shrink-0 whitespace-nowrap">{formatRelTime(email.time)}</time>
+                                        </span>
+                                        <span className="flex min-w-0 items-start gap-1.5 text-sm">
+                                            {email.blocked && <Badge variant="destructive" className="shrink-0">拦截</Badge>}
+                                            <span className="min-w-0 wrap-anywhere font-medium">{subject}</span>
+                                            {email.has_attachments && <Paperclip className="text-muted-foreground size-3.5 shrink-0" aria-label="有附件" />}
+                                        </span>
+                                        <span className="text-muted-foreground block truncate text-xs">收件：{recipient.email || recipient.name || "—"}</span>
+                                    </button>
+                                    {!!email.codes?.length && (
+                                        <div className="mt-1 flex flex-wrap gap-1">
+                                            {email.codes.map((code) => (
+                                                <button
+                                                    key={code}
+                                                    type="button"
+                                                    className="bg-primary/10 text-primary min-h-8 rounded px-2 font-mono text-xs"
+                                                    aria-label={`复制验证码 ${code}`}
+                                                    onClick={(event) => copyCode(code, event)}
+                                                >
+                                                    {code}
+                                                </button>
+                                            ))}
+                                        </div>
+                                    )}
+                                </div>
+                            </li>
+                        )
+                    })}
+                </ul>
+            </div>
+            <div className={`hidden rounded-lg border bg-card shadow-xs transition-opacity lg:block ${loading ? "opacity-60" : ""}`}>
                 <Table className="min-w-[820px] table-fixed">
                     <TableHeader>
                         <TableRow>
@@ -597,10 +667,10 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
 
             {/* 宽敞的邮件详情弹窗（支持 AI 摘要、回复、附件与验证码复制） */}
             <Dialog open={detailOpen} onOpenChange={(v) => { if (!v) setDetailOpen(false) }}>
-                <DialogContent className="flex h-[90vh] max-h-[90vh] w-[92vw] max-w-[92vw] flex-col sm:max-w-6xl">
-                    <DialogHeader>
-                        <div className="flex flex-wrap items-start justify-between gap-2 pr-6">
-                            <DialogTitle className="text-base leading-snug">
+                <DialogContent className="flex h-[90dvh] max-h-[90dvh] w-[calc(100%-1rem)] max-w-[calc(100%-1rem)] flex-col gap-3 p-3 sm:w-[92vw] sm:max-w-6xl sm:gap-4 sm:p-6">
+                    <DialogHeader className="min-w-0 text-left">
+                        <div className="flex min-w-0 flex-wrap items-start justify-between gap-2 pr-6">
+                            <DialogTitle className="min-w-0 wrap-anywhere text-base leading-snug">
                                 {detail?.subject || "邮件详情"}
                             </DialogTitle>
                             {detail && (
@@ -625,7 +695,7 @@ function InboxTab({ auth, mailboxes }: { auth: string; mailboxes: MailboxInfo[] 
                             )}
                         </div>
                         {detail && (
-                            <div className="text-muted-foreground flex flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs">
+                            <div className="text-muted-foreground flex min-w-0 flex-wrap items-center gap-x-4 gap-y-1 pt-1 text-xs [&>span]:min-w-0 [&>span]:wrap-anywhere">
                                 <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">发件</Badge>{detail.from}</span>
                                 <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">收件</Badge>{detail.to}</span>
                                 <span><Badge variant="outline" className="mr-1 px-1 py-0 text-[10px]">时间</Badge>{fmtFullTime(detail.time)}</span>
@@ -781,13 +851,13 @@ function ReplyDialog({ open, onClose, detail, auth, onSent }: {
 
     return (
         <Dialog open={open} onOpenChange={(v) => { if (!v) onClose() }}>
-            <DialogContent className="sm:max-w-2xl">
+            <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
                 <DialogHeader>
                     <DialogTitle>{detail ? "回复邮件" : "发送新邮件"}</DialogTitle>
                     <DialogDescription>发件域名限 {SENDER_DOMAINS.join(" / ")}{detail ? "；可用 AI 结合原邮件起草回复。" : "。"}</DialogDescription>
                 </DialogHeader>
                 <div className="space-y-2">
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         <div className="space-y-1">
                             <Label>发件人</Label>
                             <Input value={from} onChange={(e) => setFrom(e.target.value)} placeholder="user@ehex.cc" />

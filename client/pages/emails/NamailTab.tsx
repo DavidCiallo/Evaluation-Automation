@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react"
-import { Loader2, Mail, Paperclip, RefreshCw, Search, Sparkles } from "lucide-react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { ArrowLeft, Loader2, Mail, Paperclip, RefreshCw, Search, Sparkles } from "lucide-react"
 import { toast } from "@/client/components/ui/sonner"
 import { Button } from "@/client/components/ui/button"
 import { Input } from "@/client/components/ui/input"
@@ -30,6 +30,26 @@ interface NamailMail {
 }
 
 export function NamailTab({ auth }: { auth: string }) {
+    const [mobilePane, setMobilePane] = useState<"accounts" | "mails" | "detail">("accounts")
+    const mobilePaneFocus = useRef(false)
+    const accountsHeading = useRef<HTMLHeadingElement>(null)
+    const mailsHeading = useRef<HTMLHeadingElement>(null)
+    const detailHeading = useRef<HTMLHeadingElement>(null)
+    const showMobilePane = (pane: typeof mobilePane) => {
+        mobilePaneFocus.current = true
+        setMobilePane(pane)
+    }
+
+    useLayoutEffect(() => {
+        if (!mobilePaneFocus.current) return
+        mobilePaneFocus.current = false
+        if (window.matchMedia("(min-width: 64rem)").matches) return
+        const heading = mobilePane === "accounts" ? accountsHeading
+            : mobilePane === "mails" ? mailsHeading : detailHeading
+        heading.current?.focus({ preventScroll: true })
+        heading.current?.scrollIntoView({ block: "nearest" })
+    }, [mobilePane])
+
     const [accounts, setAccounts] = useState<NamailAccount[]>([])
     const [accQuery, setAccQuery] = useState("")
     const [selectedAcc, setSelectedAcc] = useState("")
@@ -167,32 +187,33 @@ export function NamailTab({ auth }: { auth: string }) {
     }, [mails, mailQuery])
 
     return (
-        <div className="grid min-h-[calc(100vh-13rem)] grid-cols-1 gap-3 lg:grid-cols-12">
-            {/* 左：42 个 Namail 邮箱 */}
-            <div className="flex flex-col rounded-lg border bg-card lg:col-span-3">
+        <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3 lg:min-h-[calc(100vh-13rem)] lg:grid-cols-12">
+            {/* 邮箱 */}
+            <div className={`min-w-0 flex-col rounded-lg border bg-card lg:col-span-3 ${mobilePane === "accounts" ? "flex" : "hidden lg:flex"}`}>
+                <h2 ref={accountsHeading} tabIndex={-1} className="px-3 pt-3 text-sm font-semibold outline-none lg:hidden">Namail 邮箱</h2>
                 <div className="flex items-center gap-1.5 border-b p-2">
                     <div className="relative flex-1">
-                        <Search className="text-muted-foreground absolute top-2 left-2 size-3.5" />
+                        <Search className="text-muted-foreground absolute top-1/2 left-2 size-3.5 -translate-y-1/2" />
                         <Input
                             value={accQuery}
                             onChange={(e) => setAccQuery(e.target.value)}
                             placeholder={`筛选邮箱 (${accounts.length})`}
-                            className="h-7 pl-7 text-xs"
+                            className="h-10 pl-7 text-sm lg:h-7 lg:text-xs"
                         />
                     </div>
-                    <Button variant="ghost" size="icon" className="size-7" onClick={loadAccounts} disabled={loadingAccs}>
+                    <Button variant="ghost" size="icon" className="size-10 lg:size-7" aria-label="刷新 Namail 邮箱" onClick={loadAccounts} disabled={loadingAccs}>
                         <RefreshCw className={`size-3.5 ${loadingAccs ? "animate-spin" : ""}`} />
                     </Button>
                 </div>
-                <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
+                <div className="flex-1 divide-y lg:max-h-[calc(100vh-17rem)] lg:overflow-y-auto">
                     {filteredAccs.map((a) => {
                         const active = selectedAcc === a.account
                         return (
                             <button
                                 key={a.account}
                                 type="button"
-                                onClick={() => setSelectedAcc(a.account)}
-                                className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition ${
+                                onClick={() => { setSelectedAcc(a.account); showMobilePane("mails") }}
+                                className={`flex w-full items-center justify-between gap-2 px-3 py-3 text-left text-sm transition lg:py-2 lg:text-xs ${
                                     active ? "bg-primary/10 font-medium text-primary" : "hover:bg-muted/50"
                                 }`}
                             >
@@ -210,22 +231,31 @@ export function NamailTab({ auth }: { auth: string }) {
             </div>
 
             {/* 中：邮件列表 */}
-            <div className="flex flex-col rounded-lg border bg-card lg:col-span-4">
+            <div className={`min-w-0 flex-col rounded-lg border bg-card lg:col-span-4 ${mobilePane === "mails" ? "flex" : "hidden lg:flex"}`}>
+                <div className="flex min-w-0 items-center gap-2 border-b p-1 lg:hidden">
+                    <Button variant="ghost" size="icon" className="size-10 shrink-0" onClick={() => showMobilePane("accounts")} aria-label="返回 Namail 邮箱列表">
+                        <ArrowLeft className="size-4" />
+                    </Button>
+                    <h2 ref={mailsHeading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold outline-none">
+                        {accounts.find((account) => account.account === selectedAcc)?.address || "邮件列表"}
+                    </h2>
+                </div>
                 <div className="flex items-center gap-1.5 border-b p-2">
                     <div className="relative flex-1">
-                        <Search className="text-muted-foreground absolute top-2 left-2 size-3.5" />
+                        <Search className="text-muted-foreground absolute top-1/2 left-2 size-3.5 -translate-y-1/2" />
                         <Input
                             value={mailQuery}
                             onChange={(e) => setMailQuery(e.target.value)}
                             placeholder="搜索主题 / 预约信 / 伦敦 / 曼城 / 爱丁堡"
-                            className="h-7 pl-7 text-xs"
+                            className="h-10 pl-7 text-sm lg:h-7 lg:text-xs"
                         />
                     </div>
                     <Button
                         variant="ghost"
                         size="icon"
-                        className="size-7"
+                        className="size-10 lg:size-7"
                         onClick={() => loadMails(selectedAcc)}
+                        aria-label="刷新 Namail 邮件"
                         disabled={loadingMails}
                     >
                         <RefreshCw className={`size-3.5 ${loadingMails ? "animate-spin" : ""}`} />
@@ -250,7 +280,7 @@ export function NamailTab({ auth }: { auth: string }) {
                         )
                     })}
                 </div>
-                <div className="max-h-[calc(100vh-17rem)] flex-1 divide-y overflow-y-auto">
+                <div className="flex-1 divide-y lg:max-h-[calc(100vh-17rem)] lg:overflow-y-auto">
                     {loadingMails && mails.length === 0 && <p className="text-muted-foreground p-4 text-center text-xs">加载邮件中…</p>}
                     {!loadingMails && filteredMails.length === 0 && (
                         <p className="text-muted-foreground p-6 text-center text-xs">{mailQuery ? "最近 50 封邮件中没有匹配结果" : "当前邮箱暂无邮件"}</p>
@@ -261,7 +291,7 @@ export function NamailTab({ auth }: { auth: string }) {
                             <button
                                 key={m.id}
                                 type="button"
-                                onClick={() => openMail(m)}
+                                onClick={() => { void openMail(m); showMobilePane("detail") }}
                                 className={`block w-full px-3 py-2.5 text-left transition ${
                                     active ? "bg-primary/10" : "hover:bg-muted/40"
                                 }`}
@@ -282,7 +312,13 @@ export function NamailTab({ auth }: { auth: string }) {
             </div>
 
             {/* 右：正文阅读 */}
-            <div className="flex flex-col rounded-lg border bg-card lg:col-span-5">
+            <div className={`min-w-0 flex-col rounded-lg border bg-card lg:col-span-5 ${mobilePane === "detail" ? "flex" : "hidden lg:flex"}`}>
+                <div className="flex min-w-0 items-center gap-2 border-b p-1 lg:hidden">
+                    <Button variant="ghost" size="icon" className="size-10 shrink-0" onClick={() => showMobilePane("mails")} aria-label="返回 Namail 邮件列表">
+                        <ArrowLeft className="size-4" />
+                    </Button>
+                    <h2 ref={detailHeading} tabIndex={-1} className="min-w-0 truncate text-sm font-semibold outline-none">邮件正文</h2>
+                </div>
                 {!selectedMail ? (
                     <div className="text-muted-foreground flex flex-1 flex-col items-center justify-center gap-2 p-8 text-xs">
                         <Mail className="size-8 opacity-40" />
@@ -291,8 +327,8 @@ export function NamailTab({ auth }: { auth: string }) {
                 ) : (
                     <>
                         <div className="space-y-1 border-b p-3">
-                            <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0 text-sm font-semibold">{selectedMail.subject || "（无主题）"}</div>
+                            <div className="flex flex-wrap items-start justify-between gap-2">
+                                <div className="min-w-0 wrap-anywhere text-sm font-semibold">{selectedMail.subject || "（无主题）"}</div>
                                 <Button
                                     size="sm"
                                     variant="outline"
@@ -308,13 +344,13 @@ export function NamailTab({ auth }: { auth: string }) {
                                     重新触发 AI 入库
                                 </Button>
                             </div>
-                            <div className="text-muted-foreground flex flex-wrap gap-x-4 gap-y-0.5 text-xs">
+                            <div className="text-muted-foreground flex min-w-0 flex-wrap gap-x-4 gap-y-0.5 text-xs [&>span]:min-w-0 [&>span]:wrap-anywhere">
                                 <span>发件人：{selectedMail.from}</span>
                                 <span>收件人：{selectedMail.to}</span>
                                 <span>时间：{selectedMail.date}</span>
                             </div>
                         </div>
-                        <div className="max-h-[calc(100vh-19rem)] flex-1 overflow-auto p-3">
+                        <div className="min-w-0 flex-1 p-3 lg:max-h-[calc(100vh-19rem)] lg:overflow-auto">
                             {loadingDetail ? (
                                 <p className="text-muted-foreground text-xs">加载正文中…</p>
                             ) : selectedMail.html ? (
@@ -325,7 +361,7 @@ export function NamailTab({ auth }: { auth: string }) {
                                     className="min-h-[420px] w-full rounded border bg-white"
                                 />
                             ) : (
-                                <pre className="whitespace-pre-wrap font-sans text-xs leading-relaxed">
+                                <pre className="wrap-anywhere whitespace-pre-wrap font-sans text-sm leading-relaxed lg:text-xs">
                                     {selectedMail.text || selectedMail.summary || "（无正文内容）"}
                                 </pre>
                             )}
