@@ -173,24 +173,8 @@ Bun.serve({
             return fileMount.uploadMultipart(req);
         }
 
-        if (pathName === "/docs" || pathName === "/api/docs" || pathName === "/api/docs.json") {
-            if (!requireAuth(req)) {
-                return new Response(
-                    pathName === "/api/docs.json"
-                        ? JSON.stringify({ success: false, message: "Authorization failed", data: null })
-                        : "Unauthorized — 请先登录系统后再访问接口文档",
-                    {
-                        status: 401,
-                        headers: {
-                            "Content-Type":
-                                pathName === "/api/docs.json"
-                                    ? "application/json; charset=utf-8"
-                                    : "text/plain; charset=utf-8",
-                        },
-                    },
-                );
-            }
-            const { collectApiRoutes, collectPluginActions, renderApiDocs, apiDocsJson } = await import("./api-docs");
+        if (pathName === "/docs" || pathName === "/api/docs" || pathName === "/api/docs.json" || pathName === "/api/docs.md") {
+            const { collectApiRoutes, collectPluginActions, renderApiDocs, renderApiDocsMarkdown, apiDocsJson } = await import("./api-docs");
             const serverMounts = [
                 authMount,
                 accountMount,
@@ -200,7 +184,7 @@ Bun.serve({
                 confirmationMount,
                 contractMount,
                 surveyMount,
-    automationMount,
+                automationMount,
                 accountPoolMount,
                 robotTaskMount,
                 formMount,
@@ -220,15 +204,19 @@ Bun.serve({
                 jobMount,
             ];
             const routes = collectApiRoutes(serverMounts);
+            const pluginActions = await collectPluginActions();
             if (pathName === "/api/docs.json") {
-                const pluginActions = await collectPluginActions();
                 return new Response(apiDocsJson(routes, pluginActions), {
                     headers: { "Content-Type": "application/json; charset=utf-8", "Access-Control-Allow-Origin": "*" },
                 });
             }
-            const pluginActions = await collectPluginActions();
+            if (pathName === "/api/docs.md") {
+                return new Response(renderApiDocsMarkdown(routes, pluginActions), {
+                    headers: { "Content-Type": "text/markdown; charset=utf-8", "Access-Control-Allow-Origin": "*" },
+                });
+            }
             return new Response(renderApiDocs(routes, pluginActions), {
-                headers: { "Content-Type": "text/html; charset=utf-8" },
+                headers: { "Content-Type": "text/html; charset=utf-8", "Access-Control-Allow-Origin": "*" },
             });
         }
 

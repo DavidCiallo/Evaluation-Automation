@@ -158,6 +158,16 @@ bun run serve
 
 ---
 
+## 接口文档（免鉴权）
+
+- 静态文档：[docs/API.md](docs/API.md)
+- 在线免鉴权访问（启动服务后直接打开）：
+  - HTML 交互版：`GET /docs` 或 `GET /api/docs`
+  - Markdown 原文：`GET /api/docs.md`
+  - JSON 清单：`GET /api/docs.json`
+
+---
+
 ## 目录结构
 
 ```text
