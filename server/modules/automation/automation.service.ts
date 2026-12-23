@@ -1139,8 +1139,10 @@ async function runActionStep(
                     };
                 }
 
-                if (matched.length !== 1) {
-                    return { ...base, status: "skipped", detail: "收件邮箱关联多个办签账号，请人工确认" };
+                // 同单拆分的 fv + tls 双行属于同一笔订单，按不重复 order_id 数量判断是否歧义
+                const distinctOrderIds = new Set(matched.map((a) => a.order_id));
+                if (distinctOrderIds.size !== 1) {
+                    return { ...base, status: "skipped", detail: "收件邮箱关联多个不同订单，请人工确认" };
                 }
                 const VISA_STATUS_MAP: Record<string, string> = {
                     to_embassy: "transferred_to_embassy",
@@ -1156,12 +1158,17 @@ async function runActionStep(
                 let actualPlace: string | null = null;
                 let note = "";
 
-                // 规则优先：标准 TLS / VFS 预约确认邮件 0ms 提取日期时间与城市，不受 LLM 波动或 token 限制影响
-                const isApptConfirm = /appointment.*confirmed|appointment confirmation/i.test(subject) && !/payment required/i.test(subject);
+                // 规则优先：标准 TLS / VFS 预约确认或改期确认邮件 0ms 提取日期时间与城市
+                const isReschedule = /appointment\s+reschedule\s+confirmation/i.test(subject);
+                const isApptConfirm =
+                    (/appointment.*confirmed|appointment confirmation/i.test(subject) || isReschedule) &&
+                    !/payment required/i.test(subject);
+                // 重新入队排号确认（如预约取消后重新激活 TLS 账号入队）
+                const isRequeued = /registration confirmation.*in the queue|your visa application is in the queue/i.test(subject);
 
                 // 零成本正则紧急预警检测：拒签 / 补件 / 待付款（仅匹配邮件标题，避免预约确认信正文模板误报「需补件」）
                 let urgentAlert = "";
-                if (!isApptConfirm) {
+                if (!isApptConfirm && !isRequeued) {
                     if (/refused|rejected|refusal|拒签/i.test(subject)) {
                         urgentAlert = "疑似拒签";
                     } else if (/additional\s+document|missing\s+document|补件|补充材料/i.test(subject)) {
@@ -1225,7 +1232,7 @@ async function runActionStep(
                     else if (/appointment has been confirmed|appointment confirmation/.test(hay)) note = `收到预约确认邮件：${subject}`;
                 }
 
-                if (!visaStatus && !actualPlace && !note && !urgentAlert) {
+                if (!visaStatus && !actualPlace && !note && !urgentAlert && !isRequeued) {
                     return { ...base, status: "skipped", detail: `邮件「${subject.slice(0, 40)}」无需更新订单状态` };
                 }
 
@@ -1241,6 +1248,8 @@ async function runActionStep(
                         // fallback to direct accountPoolRepo update
                     }
                 }
+                const remarkedOrderIds = new Set<string>();
+                const STALE_ALERT_RE = /取消|待付款|未支付|缺席|annul|cancel/i;
                 for (const acc of matched) {
                     const patch: Record<string, any> = {};
                     if (visaStatus) {
@@ -1260,9 +1269,12 @@ async function runActionStep(
                         }
                     }
                     let actualPlaceNewlySet = false;
-                    if (actualPlace && !String(acc.actual_place || "").trim()) {
+                    if (actualPlace && (!String(acc.actual_place || "").trim() || (isReschedule && String(acc.actual_place || "").trim() !== actualPlace))) {
                         patch.actual_place = actualPlace;
                         actualPlaceNewlySet = true;
+                    }
+                    if (isRequeued) {
+                        patch.registered_time = now;
                     }
                     if (urgentAlert) {
                         patch.visa_alert = {
@@ -1271,6 +1283,11 @@ async function runActionStep(
                             email_subject: subject || null,
                             time: now,
                         };
+                    } else if ((isRequeued || actualPlace) && acc.visa_alert) {
+                        const prevMsg = typeof acc.visa_alert === "string" ? acc.visa_alert : String(acc.visa_alert?.message || "");
+                        if (STALE_ALERT_RE.test(prevMsg)) {
+                            patch.visa_alert = null;
+                        }
                     }
                     if (Object.keys(patch).length > 0) {
                         await accountPoolRepo.update({ id: acc.id }, patch);
@@ -1287,19 +1304,25 @@ async function runActionStep(
                     if (actualPlace && acc.order_id) {
                         await ensureFormOrWaiveOnAppointment(acc.order_id).catch(() => {});
                     }
-                    if (urgentAlert && acc.order_id) {
-                        const alertRemark = `[邮件紧急预警:${urgentAlert}] ${subject ? `「${subject.slice(0, 80)}」` : ""}`.trim();
-                        const orderDoc = await orderRepo.findOne({ id: acc.order_id }).catch(() => null);
-                        const alreadyHas = (orderDoc?.remarks || []).some((r) => String(r.content || "").includes(alertRemark));
-                        if (!alreadyHas) {
-                            await appendRemark(acc.order_id, alertRemark, "auto").catch(() => {});
+                    if (acc.order_id && !remarkedOrderIds.has(acc.order_id)) {
+                        remarkedOrderIds.add(acc.order_id);
+                        if (urgentAlert) {
+                            const alertRemark = `[邮件紧急预警:${urgentAlert}] ${subject ? `「${subject.slice(0, 80)}」` : ""}`.trim();
+                            const orderDoc = await orderRepo.findOne({ id: acc.order_id }).catch(() => null);
+                            const alreadyHas = (orderDoc?.remarks || []).some((r) => String(r.content || "").includes(alertRemark));
+                            if (!alreadyHas) {
+                                await appendRemark(acc.order_id, alertRemark, "auto").catch(() => {});
+                            }
                         }
-                    }
-                    if ((note || actualPlace) && acc.order_id) {
-                        const msg = actualPlace
-                            ? `[AI 邮件识别] 已自动填入预约位置「${actualPlace}」${note ? `；${note}` : ""}`
-                            : `[AI 邮件识别] ${note}`;
-                        await appendRemark(acc.order_id, msg, "auto").catch(() => {});
+                        if (isRequeued && !actualPlace) {
+                            const rqRemark = `【重新入队排号】${acc.email || ""} 已收到 TLScontact 重新入队确认邮件（in the queue）${acc.visa_alert ? "，旧取消预警已自动清除" : ""}，等待系统放号/预约`;
+                            await appendRemark(acc.order_id, rqRemark, "auto").catch(() => {});
+                        } else if (note || actualPlace) {
+                            const msg = actualPlace
+                                ? `[AI 邮件识别] ${isReschedule ? "已自动更新改期预约位置" : "已自动填入预约位置"}「${actualPlace}」${note ? `；${note}` : ""}`
+                                : `[AI 邮件识别] ${note}`;
+                            await appendRemark(acc.order_id, msg, "auto").catch(() => {});
+                        }
                     }
                 }
                 return {
