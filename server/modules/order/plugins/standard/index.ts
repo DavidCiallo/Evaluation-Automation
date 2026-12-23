@@ -1027,6 +1027,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 category: string;
                 method: ClassifyMethod;
                 extracted?: ExtractedAppointment | ExtractedPassport;
+                review_warning?: string | null;
             };
 
             const FILENAME_RULES: Array<[RegExp, string]> = [
@@ -1359,9 +1360,120 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     }
                 }
 
-                return extracted
-                    ? { filename: name, url, category, method, extracted }
-                    : { filename: name, url, category, method };
+                // AI + 规则内容质检：检查文件是否损坏/过期/模糊/非本人/缺盖章等，异常返回 review_warning
+                let review_warning: string | null = null;
+                try {
+                    const targetCid = String(payload?.customer_id || "").trim();
+                    const orderCustomers = effectiveCustomers(order);
+                    const targetCust =
+                        (targetCid ? orderCustomers.find((c) => c.id === targetCid) : null) || orderCustomers[0] || null;
+                    const custForms = ((order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData)?.forms || []);
+                    const custForm = targetCust ? custForms.find((fm) => fm.customer_id === targetCust.id && fm.extraction?.fields) : null;
+                    const formFields: any = custForm?.extraction?.fields || {};
+                    const formPassportNo = String(formFields.passport_no || formFields.passport_number || "").trim().toUpperCase();
+                    const custNameHint = [
+                        targetCust?.name || "",
+                        formFields.surname_pinyin || formFields.surname || "",
+                        formFields.givenname_pinyin || formFields.given_name || "",
+                    ]
+                        .filter(Boolean)
+                        .join(" ");
+
+                    // 1) 文件大小/空文件检查
+                    if (diskPath) {
+                        const sz = fs.statSync(diskPath).size;
+                        if (sz < 200) {
+                            review_warning = "文件内容为空或疑似损坏，请重新上传";
+                        }
+                    }
+
+                    // 2) 基于结构化提取结果的确定性检查（护照有效期/护照号不符/预约单过期）
+                    if (!review_warning && extracted?.kind === "passport") {
+                        if (extracted.passport_expiry) {
+                            const expTs = Date.parse(extracted.passport_expiry);
+                            if (Number.isFinite(expTs)) {
+                                const daysLeft = Math.floor((expTs - Date.now()) / 86400_000);
+                                if (daysLeft < 0) {
+                                    review_warning = `护照已过期（到期日 ${extracted.passport_expiry}），无法递签`;
+                                } else if (daysLeft < 180) {
+                                    review_warning = `护照有效期不足 6 个月（到期日 ${extracted.passport_expiry}），请核实使馆要求`;
+                                }
+                            }
+                        }
+                        if (!review_warning && extracted.passport_no && formPassportNo) {
+                            const extPn = extracted.passport_no.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                            const frmPn = formPassportNo.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
+                            if (extPn && frmPn && extPn !== frmPn) {
+                                review_warning = `护照号与客户表单不一致（文件 ${extPn} vs 表单 ${frmPn}）`;
+                            }
+                        }
+                    } else if (!review_warning && extracted?.kind === "appointment" && extracted.actual_place) {
+                        const dm = extracted.actual_place.match(/(\d{4}-\d{2}-\d{2})/);
+                        if (dm) {
+                            const apptTs = Date.parse(`${dm[1]}T23:59:59`);
+                            if (Number.isFinite(apptTs) && apptTs < Date.now() - 86400_000) {
+                                review_warning = `预约单日期已过期（${dm[1]}），请核实是否上传了旧预约单`;
+                            }
+                        }
+                    }
+
+                    // 3) AI 内容质检（PDF 正文或图片 Vision），检查模糊/裁切/缺公章/过期/非签证材料/姓名不符等
+                    if (!review_warning && llmReady && diskPath) {
+                        const todayStr = new Date().toISOString().slice(0, 10);
+                        const reviewInstruction =
+                            `你是签证材料初审专员（今天 ${todayStr}）。当前材料类别：「${category}」` +
+                            `${custNameHint ? `，申请人：「${custNameHint}」` : ""}` +
+                            `${targetCust?.destination ? `，目的地：「${targetCust.destination}」` : ""}。\n` +
+                            `请检查该材料是否存在明显硬伤（如：画面模糊/严重反光/关键信息被裁切、空白页/损坏、明显不是签证材料、日期已过期、缺公章或签字、姓名明显非本人、申根保险保额明显不足3万欧元等）。\n` +
+                            `只返回纯 JSON：{"ok": true或false, "warning": "无明显硬伤留空字符串；若有明显问题，用一句简短中文（35字以内）直接指出问题"}`;
+
+                        let reviewReply = "";
+                        if (ext === ".pdf") {
+                            const pdf = ensurePdf();
+                            if (pdf && pdf.text.length > 20) {
+                                reviewReply = await llmChat(
+                                    [
+                                        { role: "system", content: reviewInstruction },
+                                        { role: "user", content: `文件名：${name}\n正文片段：\n${pdf.text.slice(0, 1800)}` },
+                                    ],
+                                    { temperature: 0, maxTokens: 180 },
+                                );
+                            }
+                        } else if (IMAGE_MIME[ext]) {
+                            const dataUrl = ensureImageDataUrl();
+                            if (dataUrl) {
+                                reviewReply = await llmChat(
+                                    [
+                                        {
+                                            role: "user",
+                                            content: [
+                                                { type: "text", text: reviewInstruction },
+                                                { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+                                            ],
+                                        },
+                                    ],
+                                    { temperature: 0, maxTokens: 180 },
+                                );
+                            }
+                        }
+                        const rObj = extractJson(reviewReply);
+                        if (rObj && typeof rObj === "object" && rObj.ok === false) {
+                            const w = String(rObj.warning || "").trim();
+                            if (w) review_warning = w.slice(0, 80);
+                        }
+                    }
+                } catch {
+                    // 质检异常不阻塞上传归档
+                }
+
+                return {
+                    filename: name,
+                    url,
+                    category,
+                    method,
+                    ...(extracted ? { extracted } : {}),
+                    ...(review_warning ? { review_warning } : {}),
+                };
             };
 
             // 限制并发度为 3，保持返回顺序与输入一致

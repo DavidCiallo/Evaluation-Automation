@@ -23,17 +23,81 @@ import {
     Trash2,
     Sparkles,
     FolderCheck,
+    FolderUp,
+    AlertTriangle,
+    Check,
+    X,
 } from "lucide-react";
 import {
     STANDARD_PLUGIN_ID,
     MATERIAL_CATEGORIES,
     buildDefaultMaterialItems,
     type MaterialClassificationMethod,
+    type MaterialReviewStatus,
     type OrderCustomerInfo,
     type OrderMaterialItem,
     type OrderMaterialStatus,
     type StandardPluginData,
 } from "../../../shared/modules/order/plugins/standard.manifest";
+
+const IGNORED_FILE_RE = /^(\.DS_Store|Thumbs\.db|desktop\.ini|~\$.*|\._.*)$/i;
+
+function isIgnoredFile(name: string): boolean {
+    return !name || IGNORED_FILE_RE.test(name);
+}
+
+async function readEntryFiles(entry: any): Promise<File[]> {
+    if (!entry) return [];
+    if (entry.isFile) {
+        return new Promise<File[]>((resolve) => {
+            entry.file(
+                (file: File) => resolve(isIgnoredFile(file.name) ? [] : [file]),
+                () => resolve([]),
+            );
+        });
+    }
+    if (entry.isDirectory) {
+        const reader = entry.createReader();
+        const allEntries: any[] = [];
+        await new Promise<void>((resolve) => {
+            const readBatch = () => {
+                reader.readEntries(
+                    (batch: any[]) => {
+                        if (!batch || batch.length === 0) {
+                            resolve();
+                        } else {
+                            allEntries.push(...batch);
+                            readBatch();
+                        }
+                    },
+                    () => resolve(),
+                );
+            };
+            readBatch();
+        });
+        const nested = await Promise.all(allEntries.map((child) => readEntryFiles(child)));
+        return nested.flat();
+    }
+    return [];
+}
+
+async function extractFilesFromDataTransfer(dt: DataTransfer): Promise<File[]> {
+    const items = dt.items ? Array.from(dt.items) : [];
+    const entries = items
+        .map((it) => (typeof (it as any).webkitGetAsEntry === "function" ? (it as any).webkitGetAsEntry() : null))
+        .filter(Boolean);
+    if (entries.length > 0) {
+        const lists = await Promise.all(entries.map((entry) => readEntryFiles(entry)));
+        return lists.flat();
+    }
+    return Array.from(dt.files || []).filter((f) => !isIgnoredFile(f.name));
+}
+
+const REVIEW_STATUS_META: Record<MaterialReviewStatus, { label: string; cls: string }> = {
+    pending_review: { label: "待复审", cls: "border-amber-200 bg-amber-50 text-amber-700" },
+    approved: { label: "复审通过", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+    rejected: { label: "已驳回", cls: "border-red-200 bg-red-50 text-red-700" },
+};
 
 function formatDateTime(ts: number): string {
     const d = new Date(ts);
@@ -188,6 +252,50 @@ export function MaterialsCard({
         await saveMap({ ...matMap, [cid]: nextItems });
     };
 
+    const reviewItem = async (cid: string, itemId: string, decision: "approved" | "rejected") => {
+        const items = matMap[cid] || [];
+        const now = Date.now();
+        const nextItems = items.map((it) =>
+            it.id === itemId
+                ? {
+                      ...it,
+                      review_status: decision as MaterialReviewStatus,
+                      reviewed_at: now,
+                      status: (decision === "approved" ? "ready" : "preparing") as OrderMaterialStatus,
+                      ...(decision === "approved" ? { review_warning: null } : {}),
+                      updated_at: now,
+                  }
+                : it,
+        );
+        await saveMap({ ...matMap, [cid]: nextItems });
+        toast.success(decision === "approved" ? "已人工复审通过" : "已驳回该材料，请提醒客户重传");
+    };
+
+    const approveAllSafe = async (cid: string) => {
+        const items = matMap[cid] || [];
+        const now = Date.now();
+        let count = 0;
+        const nextItems = items.map((it) => {
+            if (it.file_url && it.review_status !== "approved" && !it.review_warning) {
+                count += 1;
+                return {
+                    ...it,
+                    review_status: "approved" as MaterialReviewStatus,
+                    reviewed_at: now,
+                    status: "ready" as OrderMaterialStatus,
+                    updated_at: now,
+                };
+            }
+            return it;
+        });
+        if (count === 0) {
+            toast.info("没有可直接批量通过的无异常待复审材料（含黄色感叹号的材料请逐份核对）");
+            return;
+        }
+        await saveMap({ ...matMap, [cid]: nextItems });
+        toast.success(`已批量复审通过 ${count} 份无异常材料`);
+    };
+
     const handleUpload = async (cid: string, itemId: string, file: File) => {
         setUploadingId(itemId);
         try {
@@ -210,6 +318,21 @@ export function MaterialsCard({
                 throw new Error(json?.message || "上传失败");
             }
             const uploaded = json.data as { url: string; filename: string };
+            // 同步触发 AI 内容质检
+            let reviewWarning: string | null = null;
+            try {
+                const clsRes: any = await orderApi.pluginAction({
+                    id: order.id,
+                    plugin_id: STANDARD_PLUGIN_ID,
+                    action: "classify-materials",
+                    payload: { customer_id: cid, files: [{ filename: file.name, url: uploaded.url }] },
+                    auth,
+                });
+                const first = clsRes?.data?.result?.items?.[0];
+                if (first?.review_warning) reviewWarning = String(first.review_warning);
+            } catch {
+                // non-fatal
+            }
             const items = matMap[cid] || [];
             const nextItems = items.map((it) =>
                 it.id === itemId
@@ -217,13 +340,19 @@ export function MaterialsCard({
                           ...it,
                           file_url: uploaded.url,
                           file_name: file.name,
-                          status: "ready" as OrderMaterialStatus,
+                          status: (reviewWarning ? "preparing" : "ready") as OrderMaterialStatus,
+                          review_status: "pending_review" as MaterialReviewStatus,
+                          review_warning: reviewWarning,
                           updated_at: Date.now(),
                       }
                     : it,
             );
             await saveMap({ ...matMap, [cid]: nextItems });
-            toast.success(`已上传 ${file.name}`);
+            if (reviewWarning) {
+                toast.warning(`已上传 ${file.name}，AI 质检发现异常：${reviewWarning}`);
+            } else {
+                toast.success(`已上传 ${file.name}（待人工复审）`);
+            }
         } catch (e: any) {
             toast.error(`上传失败: ${e?.message || "未知错误"}`);
         } finally {
@@ -232,8 +361,11 @@ export function MaterialsCard({
     };
 
     const handleBulkDrop = async (cid: string, fileList: FileList | File[]) => {
-        const files = Array.from(fileList || []);
-        if (files.length === 0) return;
+        const files = Array.from(fileList || []).filter((f) => !isIgnoredFile(f.name));
+        if (files.length === 0) {
+            toast.info("未检测到可上传的有效文件");
+            return;
+        }
         setBulkProgress({ cid, done: 0, total: files.length, phase: "uploading" });
         try {
             const uploaded: Array<{ filename: string; url: string }> = [];
@@ -275,7 +407,7 @@ export function MaterialsCard({
                 id: order.id,
                 plugin_id: STANDARD_PLUGIN_ID,
                 action: "classify-materials",
-                payload: { files: uploaded },
+                payload: { customer_id: cid, files: uploaded },
                 auth,
             });
             const classified: Array<{
@@ -283,6 +415,7 @@ export function MaterialsCard({
                 url: string;
                 category: string;
                 method?: MaterialClassificationMethod;
+                review_warning?: string | null;
                 extracted?:
                     | { kind: "appointment"; actual_place?: string; city?: string; applicants?: any[] }
                     | {
@@ -298,7 +431,9 @@ export function MaterialsCard({
 
             const existing = [...(matMap[cid] || [])];
             const extractedNotes: string[] = [];
+            let warningCount = 0;
             for (const item of classified) {
+                if (item.review_warning) warningCount += 1;
                 if (item.extracted?.kind === "appointment") {
                     const summary = item.extracted.actual_place || item.extracted.city;
                     if (summary) extractedNotes.push(`已识别预约单：${summary}`);
@@ -311,12 +446,15 @@ export function MaterialsCard({
                         (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
                         (!it.file_url || it.needs_replacement),
                 );
+                const nextStatus: OrderMaterialStatus = item.review_warning ? "preparing" : "ready";
                 if (hitIdx >= 0) {
                     existing[hitIdx] = {
                         ...existing[hitIdx],
                         file_url: item.url,
                         file_name: item.filename,
-                        status: "ready",
+                        status: nextStatus,
+                        review_status: "pending_review",
+                        review_warning: item.review_warning || null,
                         ...(item.method ? { classified_by: item.method } : {}),
                         updated_at: Date.now(),
                     };
@@ -324,20 +462,28 @@ export function MaterialsCard({
                     existing.push({
                         id: `mat_${cid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
                         name: item.category,
-                        status: "ready",
+                        status: nextStatus,
                         file_url: item.url,
                         file_name: item.filename,
+                        review_status: "pending_review",
+                        review_warning: item.review_warning || null,
                         ...(item.method ? { classified_by: item.method } : {}),
                         updated_at: Date.now(),
                     });
                 }
             }
             await saveMap({ ...matMap, [cid]: existing });
-            toast.success(
-                extractedNotes.length > 0
-                    ? `已智能识别并归档 ${classified.length} 份材料（${extractedNotes.join("；")}）`
-                    : `已智能识别并归档 ${classified.length} 份材料`,
-            );
+            if (warningCount > 0) {
+                toast.warning(
+                    `已归档 ${classified.length} 份材料，其中 ${warningCount} 份检出内容异常（已标黄色感叹号），请人工复审`,
+                );
+            } else {
+                toast.success(
+                    extractedNotes.length > 0
+                        ? `已智能识别并质检 ${classified.length} 份材料（${extractedNotes.join("；")}），待人工复审`
+                        : `已智能识别并质检 ${classified.length} 份材料，待人工复审`,
+                );
+            }
         } catch (e: any) {
             toast.error(`批量识别失败: ${e?.message || "未知错误"}`);
         } finally {
@@ -347,10 +493,14 @@ export function MaterialsCard({
 
     let totalItems = 0;
     let readyItems = 0;
+    let pendingReviewItems = 0;
+    let warningItems = 0;
     for (const c of customers) {
         const list = matMap[c.id] || [];
         totalItems += list.length;
         readyItems += list.filter((it) => it.status === "ready").length;
+        pendingReviewItems += list.filter((it) => it.file_url && it.review_status === "pending_review").length;
+        warningItems += list.filter((it) => Boolean(it.review_warning)).length;
     }
     const packMaterials = async () => {
         setPacking(true);
@@ -430,6 +580,23 @@ export function MaterialsCard({
                             已就绪 {readyItems}/{totalItems}
                         </Badge>
                     )}
+                    {warningItems > 0 && (
+                        <Badge
+                            variant="outline"
+                            className="border-amber-300 bg-amber-50 font-normal text-amber-800"
+                        >
+                            <AlertTriangle className="mr-1 size-3 text-amber-500" />
+                            内容异常 {warningItems}
+                        </Badge>
+                    )}
+                    {pendingReviewItems > 0 && (
+                        <Badge
+                            variant="outline"
+                            className="border-sky-200 bg-sky-50 font-normal text-sky-700"
+                        >
+                            待人工复审 {pendingReviewItems}
+                        </Badge>
+                    )}
                 </div>
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
                     {std.materials_zip_url && (
@@ -501,6 +668,18 @@ export function MaterialsCard({
                                         )}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
+                                        {items.some((it) => it.file_url && it.review_status !== "approved" && !it.review_warning) && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-6 border-emerald-200 bg-emerald-50/70 px-2 text-[11px] text-emerald-700 hover:bg-emerald-100"
+                                                onClick={() => approveAllSafe(c.id)}
+                                                disabled={saving}
+                                            >
+                                                <Check className="mr-1 size-3" />
+                                                一键复审通过
+                                            </Button>
+                                        )}
                                         {items.length > 0 && cReady < items.length && (
                                             <Button
                                                 size="sm"
@@ -579,12 +758,34 @@ export function MaterialsCard({
                                                                     通用
                                                                 </span>
                                                             )}
+                                                            {it.review_warning && (
+                                                                <span
+                                                                    title={it.review_warning}
+                                                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-amber-800"
+                                                                >
+                                                                    <AlertTriangle className="size-3 text-amber-600" />
+                                                                    内容预警
+                                                                </span>
+                                                            )}
+                                                            {it.file_url && it.review_status && REVIEW_STATUS_META[it.review_status] && (
+                                                                <span
+                                                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${REVIEW_STATUS_META[it.review_status].cls}`}
+                                                                >
+                                                                    {REVIEW_STATUS_META[it.review_status].label}
+                                                                </span>
+                                                            )}
                                                             {it.file_name && (
                                                                 <span className="text-muted-foreground max-w-[180px] truncate text-xs">
                                                                     ({it.file_name})
                                                                 </span>
                                                             )}
                                                         </div>
+                                                        {it.review_warning && (
+                                                            <div className="mt-1 ml-5 flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50/90 px-2 py-1 text-xs text-amber-800">
+                                                                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
+                                                                <span>AI 内容质检提醒：{it.review_warning}</span>
+                                                            </div>
+                                                        )}
                                                         {it.note && (
                                                             <p className="text-muted-foreground pl-5 text-xs leading-snug">
                                                                 {it.note}
@@ -592,6 +793,36 @@ export function MaterialsCard({
                                                         )}
                                                     </div>
                                                     <div className="flex max-w-full flex-wrap items-center gap-1.5">
+                                                        {it.file_url && (
+                                                            <div className="inline-flex items-center gap-1">
+                                                                {it.review_status !== "approved" && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-6 border-emerald-200 bg-emerald-50/70 px-2 text-[11px] text-emerald-700 hover:bg-emerald-100"
+                                                                        title="人工复审通过"
+                                                                        disabled={saving}
+                                                                        onClick={() => reviewItem(c.id, it.id, "approved")}
+                                                                    >
+                                                                        <Check className="mr-0.5 size-3" />
+                                                                        通过
+                                                                    </Button>
+                                                                )}
+                                                                {it.review_status !== "rejected" && (
+                                                                    <Button
+                                                                        size="sm"
+                                                                        variant="outline"
+                                                                        className="h-6 border-red-200 bg-red-50/60 px-2 text-[11px] text-red-700 hover:bg-red-100"
+                                                                        title="人工复审驳回（需重传）"
+                                                                        disabled={saving}
+                                                                        onClick={() => reviewItem(c.id, it.id, "rejected")}
+                                                                    >
+                                                                        <X className="mr-0.5 size-3" />
+                                                                        驳回
+                                                                    </Button>
+                                                                )}
+                                                            </div>
+                                                        )}
                                                         <button
                                                             type="button"
                                                             onClick={() => cycleStatus(c.id, it.id)}
@@ -681,15 +912,18 @@ export function MaterialsCard({
                                     </Button>
                                 </div>
 
-                                <label
+                                <div
                                     onDragOver={(e) => e.preventDefault()}
-                                    onDrop={(e) => {
+                                    onDrop={async (e) => {
                                         e.preventDefault();
-                                        if (e.dataTransfer.files?.length) {
-                                            handleBulkDrop(c.id, e.dataTransfer.files);
+                                        const dropped = await extractFilesFromDataTransfer(e.dataTransfer);
+                                        if (dropped.length > 0) {
+                                            handleBulkDrop(c.id, dropped);
+                                        } else {
+                                            toast.info("文件夹内未找到可上传的有效文件");
                                         }
                                     }}
-                                    className="text-muted-foreground hover:border-primary/50 hover:bg-primary/5 mt-3 flex min-h-[112px] cursor-pointer flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-6 text-xs transition-colors"
+                                    className="text-muted-foreground hover:border-primary/50 hover:bg-primary/5 mt-3 flex min-h-[120px] flex-col items-center justify-center gap-2 rounded-lg border-2 border-dashed px-4 py-5 text-xs transition-colors"
                                 >
                                     <Upload className="text-primary/70 size-5" />
                                     {bulkProgress?.cid === c.id ? (
@@ -697,7 +931,7 @@ export function MaterialsCard({
                                             <span className="text-foreground font-medium">
                                                 {bulkProgress.phase === "uploading"
                                                     ? `正在上传文件 (${bulkProgress.done}/${bulkProgress.total})...`
-                                                    : `正在识别材料类型 (${bulkProgress.total} 份)...`}
+                                                    : `正在 AI 识别类型与内容质检 (${bulkProgress.total} 份)...`}
                                             </span>
                                             <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
                                                 <div
@@ -711,24 +945,47 @@ export function MaterialsCard({
                                     ) : (
                                         <>
                                             <span className="text-foreground font-medium">
-                                                拖拽多个文件到这里，或点击批量选择
+                                                支持直接拖拽多个文件或整个文件夹到这里
                                             </span>
-                                            <span>支持一次丢入大量材料文件，自动识别类型并归档</span>
+                                            <span>自动识别材料类型 + AI 质检内容异常（标黄色感叹号）+ 待人工复审</span>
+                                            <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
+                                                <label className="hover:bg-accent inline-flex cursor-pointer items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors">
+                                                    <Upload className="size-3.5" />
+                                                    选择文件
+                                                    <input
+                                                        type="file"
+                                                        multiple
+                                                        className="hidden"
+                                                        disabled={bulkProgress?.cid === c.id}
+                                                        onChange={(e) => {
+                                                            if (e.target.files?.length) {
+                                                                handleBulkDrop(c.id, e.target.files);
+                                                            }
+                                                            e.currentTarget.value = "";
+                                                        }}
+                                                    />
+                                                </label>
+                                                <label className="hover:bg-accent inline-flex cursor-pointer items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors">
+                                                    <FolderUp className="size-3.5" />
+                                                    选择文件夹
+                                                    <input
+                                                        type="file"
+                                                        multiple
+                                                        {...({ webkitdirectory: "", directory: "" } as any)}
+                                                        className="hidden"
+                                                        disabled={bulkProgress?.cid === c.id}
+                                                        onChange={(e) => {
+                                                            if (e.target.files?.length) {
+                                                                handleBulkDrop(c.id, e.target.files);
+                                                            }
+                                                            e.currentTarget.value = "";
+                                                        }}
+                                                    />
+                                                </label>
+                                            </div>
                                         </>
                                     )}
-                                    <input
-                                        type="file"
-                                        multiple
-                                        className="hidden"
-                                        disabled={bulkProgress?.cid === c.id}
-                                        onChange={(e) => {
-                                            if (e.target.files?.length) {
-                                                handleBulkDrop(c.id, e.target.files);
-                                            }
-                                            e.currentTarget.value = "";
-                                        }}
-                                    />
-                                </label>
+                                </div>
                             </div>
                         );
                     })

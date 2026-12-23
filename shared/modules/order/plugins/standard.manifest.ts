@@ -124,6 +124,8 @@ export const MATERIAL_CATEGORIES = [
     "其他材料",
 ] as const;
 
+export type MaterialReviewStatus = "pending_review" | "approved" | "rejected";
+
 export interface OrderMaterialItem {
     id: string;
     name: string;
@@ -138,6 +140,12 @@ export interface OrderMaterialItem {
     note?: string;
     updated_at?: number;
     classified_by?: MaterialClassificationMethod;
+    /** AI 内容质检发现的问题（非空时前端显示黄色感叹号提醒） */
+    review_warning?: string | null;
+    /** 人工复审状态：pending_review 待复审 / approved 已通过 / rejected 已驳回 */
+    review_status?: MaterialReviewStatus;
+    reviewed_at?: number;
+    review_note?: string;
 }
 
 export const DEFAULT_MATERIAL_TEMPLATES: Record<string, Array<{ name: string; scope: "common" | "country" }>> = {
