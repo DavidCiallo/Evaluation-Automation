@@ -1034,7 +1034,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             return { delivery_status: await deliverMaterialPackage(order.id, true) };
         },
 
-        "classify-materials": async (_order: OrderEntity, payload: any) => {
+        "classify-materials": async (order: OrderEntity, payload: any) => {
             const fs = await import("fs");
             const path = await import("path");
             const { extractPdfText, parseVfsAppointmentPdf } = await import("../../../../lib/vfs-pdf");
@@ -1044,6 +1044,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const MATERIAL_CATEGORIES = [
                 "护照首页",
                 "签证申请表/预约单",
+                "证件照",
                 "机票预订单",
                 "酒店预订单",
                 "行程单",
@@ -1051,9 +1052,125 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 "银行流水",
                 "旅行保险",
                 "邀请函",
+                "解释信/同意函",
                 "身份/亲属证明",
                 "其他材料",
             ] as const;
+
+            // 预加载本订单完整核验上下文（订单、客户档案、同行人、申请国轨道、预约账号、完整表单数据），供 AI 交叉质检
+            const stdData = (order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData) || {};
+            const orderCustomers = effectiveCustomers(order);
+            const targetCid = String(payload?.customer_id || "").trim();
+            const targetCust =
+                (targetCid ? orderCustomers.find((c) => c.id === targetCid) : null) || orderCustomers[0] || null;
+
+            let custArchive: CustomerEntity | null = null;
+            try {
+                if (targetCust?.customer_id) {
+                    custArchive = await customerRepo.findOne({ id: targetCust.customer_id });
+                }
+                if (!custArchive && targetCust?.name) {
+                    const allC = await customerRepo.findAllIgnoreDelete();
+                    custArchive = allC.find((c) => (c.name || "").trim() === targetCust.name.trim()) || null;
+                }
+            } catch {
+                // non-fatal
+            }
+
+            let orderAccounts: AccountEntity[] = [];
+            try {
+                orderAccounts = (await accountRepo.findBy({ order_id: order.id })).filter((a) => !a.archived);
+            } catch {
+                orderAccounts = [];
+            }
+
+            const custForms = stdData.forms || [];
+            const custForm = targetCust
+                ? custForms.find((fm) => fm.customer_id === targetCust.id && (fm.status === "completed" || fm.item_id || fm.extraction?.fields))
+                : null;
+            const formFields: Record<string, any> = custForm?.extraction?.fields || {};
+            let rawFormLines: string[] = [];
+            if (custForm && (custForm.item_id || custForm.code || targetCust?.name)) {
+                try {
+                    let rawItems: FormDataItem[] = [];
+                    try {
+                        rawItems = await getFormProvider(custForm.provider).fetchData({
+                            form_key: custForm.form_name,
+                            external_id: custForm.item_id || null,
+                            code: custForm.code || null,
+                            customer_name: targetCust?.name || "",
+                        });
+                    } catch {
+                        rawItems = [];
+                    }
+                    if (rawItems.length === 0 && custForm.provider === "mike") {
+                        rawItems = await getFormProvider("survey").fetchData({
+                            form_key: custForm.form_name,
+                            external_id: custForm.item_id || null,
+                            code: custForm.code || null,
+                            customer_name: targetCust?.name || "",
+                        });
+                    }
+                    rawFormLines = rawItems
+                        .map((it) => {
+                            const k = String(it.label || "").trim();
+                            const v = String(it.value || "").trim();
+                            return k && v ? `${k}: ${v.slice(0, 120)}` : "";
+                        })
+                        .filter(Boolean)
+                        .slice(0, 35);
+                } catch {
+                    // non-fatal
+                }
+            }
+
+            const formPassportNo = String(
+                formFields.passport_no || formFields.passport_number || custArchive?.passport_no || "",
+            )
+                .trim()
+                .toUpperCase();
+            const committedTrack = (stdData.application_tracks || []).find((t) => t.status === "committed");
+            const activeCountries = (stdData.application_tracks || [])
+                .filter((t) => t.status === "committed" || t.status === "active")
+                .map((t) => `${t.country}(${t.status === "committed" ? "已锁定" : "在办"})`);
+            const bookedPlaces = orderAccounts
+                .map((a) => {
+                    const parts = [a.country || "", a.actual_place || a.expected_place || ""].filter(Boolean);
+                    return parts.length ? `${parts.join(" ")}` : "";
+                })
+                .filter(Boolean);
+
+            const auditContextLines: string[] = [
+                `订单号：${order.id}${order.source ? `（来源：${order.source}）` : ""}`,
+                targetCust
+                    ? `当前申请人：${targetCust.name || "未知"}｜签证类型：${targetCust.visa_type || "未知"}｜出发地：${targetCust.departure || "未知"}｜目的地：${targetCust.destination || committedTrack?.country || "未知"}`
+                    : "",
+                orderCustomers.length > 1
+                    ? `同订单全部申请人：${orderCustomers.map((c) => c.name).filter(Boolean).join("、")}`
+                    : "",
+                activeCountries.length > 0 ? `申请国家轨道：${activeCountries.join(" / ")}` : "",
+                bookedPlaces.length > 0 ? `预约递签位置/时间：${bookedPlaces.join("；")}` : "",
+                custArchive
+                    ? `客户档案：${[
+                          custArchive.passport_no ? `护照号 ${custArchive.passport_no}` : "",
+                          custArchive.passport_expiry ? `护照到期 ${custArchive.passport_expiry}` : "",
+                          custArchive.dob ? `出生日期 ${custArchive.dob}` : "",
+                          custArchive.gender ? `性别 ${custArchive.gender}` : "",
+                          custArchive.phone ? `手机 ${custArchive.phone}` : "",
+                      ]
+                          .filter(Boolean)
+                          .join("，")}`
+                    : "",
+                Object.keys(formFields).length > 0
+                    ? `表单提取字段：${Object.entries(formFields)
+                          .filter(([, v]) => String(v || "").trim())
+                          .map(([k, v]) => `${k}=${String(v).trim()}`)
+                          .join("，")}`
+                    : "",
+                order.remark ? `订单备注：${String(order.remark).slice(0, 200)}` : "",
+                rawFormLines.length > 0 ? `表单完整填写摘录：\n${rawFormLines.join("\n").slice(0, 1200)}` : "",
+            ].filter(Boolean);
+            const orderAuditContext = auditContextLines.join("\n");
 
             type ClassifyMethod = "filename" | "pdf_rule" | "pdf_llm" | "vision" | "fallback";
             type ExtractedAppointment = {
@@ -1421,43 +1538,27 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     }
                 }
 
-                // AI + 规则内容质检：检查文件是否损坏/过期/模糊/非本人/缺盖章等，异常返回 review_warning
+                // AI + 规则订单交叉质检：结合本订单信息、客户档案、预约时间/城市与表单完整数据进行核验
                 let review_warning: string | null = null;
                 try {
-                    const targetCid = String(payload?.customer_id || "").trim();
-                    const orderCustomers = effectiveCustomers(order);
-                    const targetCust =
-                        (targetCid ? orderCustomers.find((c) => c.id === targetCid) : null) || orderCustomers[0] || null;
-                    const custForms = ((order.data?.[STANDARD_PLUGIN_ID] as StandardPluginData)?.forms || []);
-                    const custForm = targetCust ? custForms.find((fm) => fm.customer_id === targetCust.id && fm.extraction?.fields) : null;
-                    const formFields: any = custForm?.extraction?.fields || {};
-                    const formPassportNo = String(formFields.passport_no || formFields.passport_number || "").trim().toUpperCase();
-                    const custNameHint = [
-                        targetCust?.name || "",
-                        formFields.surname_pinyin || formFields.surname || "",
-                        formFields.givenname_pinyin || formFields.given_name || "",
-                    ]
-                        .filter(Boolean)
-                        .join(" ");
-
                     // 1) 文件大小/空文件检查
                     if (diskPath) {
                         const sz = fs.statSync(diskPath).size;
                         if (sz < 200) {
-                            review_warning = "文件内容为空或疑似损坏，请重新上传";
+                            review_warning = "文件损坏或为空";
                         }
                     }
 
-                    // 2) 基于结构化提取结果的确定性检查（护照有效期/护照号不符/预约单过期）
+                    // 2) 基于结构化提取结果的确定性检查（护照有效期/护照号不符/预约单过期或日期不符）
                     if (!review_warning && extracted?.kind === "passport") {
                         if (extracted.passport_expiry) {
                             const expTs = Date.parse(extracted.passport_expiry);
                             if (Number.isFinite(expTs)) {
                                 const daysLeft = Math.floor((expTs - Date.now()) / 86400_000);
                                 if (daysLeft < 0) {
-                                    review_warning = `护照已过期（到期日 ${extracted.passport_expiry}），无法递签`;
+                                    review_warning = `护照已过期(${extracted.passport_expiry})`;
                                 } else if (daysLeft < 180) {
-                                    review_warning = `护照有效期不足 6 个月（到期日 ${extracted.passport_expiry}），请核实使馆要求`;
+                                    review_warning = `护照有效期不足6月`;
                                 }
                             }
                         }
@@ -1465,7 +1566,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                             const extPn = extracted.passport_no.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
                             const frmPn = formPassportNo.replace(/[^A-Za-z0-9]/g, "").toUpperCase();
                             if (extPn && frmPn && extPn !== frmPn) {
-                                review_warning = `护照号与客户表单不一致（文件 ${extPn} vs 表单 ${frmPn}）`;
+                                review_warning = `护照号与订单不符(${extPn})`;
                             }
                         }
                     } else if (!review_warning && extracted?.kind === "appointment" && extracted.actual_place) {
@@ -1473,20 +1574,25 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                         if (dm) {
                             const apptTs = Date.parse(`${dm[1]}T23:59:59`);
                             if (Number.isFinite(apptTs) && apptTs < Date.now() - 86400_000) {
-                                review_warning = `预约单日期已过期（${dm[1]}），请核实是否上传了旧预约单`;
+                                review_warning = `预约单已过期(${dm[1]})`;
                             }
                         }
                     }
 
-                    // 3) AI 内容质检（PDF 正文或图片 Vision），检查模糊/裁切/缺公章/过期/非签证材料/姓名不符等
+                    // 3) AI 订单数据交叉质检（PDF 正文或图片 Vision）
                     if (!review_warning && llmReady && diskPath) {
                         const todayStr = new Date().toISOString().slice(0, 10);
                         const reviewInstruction =
-                            `你是签证材料初审专员（今天 ${todayStr}）。当前材料类别：「${category}」` +
-                            `${custNameHint ? `，申请人：「${custNameHint}」` : ""}` +
-                            `${targetCust?.destination ? `，目的地：「${targetCust.destination}」` : ""}。\n` +
-                            `请检查该材料是否存在明显硬伤（如：画面模糊/严重反光/关键信息被裁切、空白页/损坏、明显不是签证材料、日期已过期、缺公章或签字、姓名明显非本人、申根保险保额明显不足3万欧元等）。\n` +
-                            `只返回纯 JSON：{"ok": true或false, "warning": "无硬伤留空；有问题只写极简短语（12字以内，如「画面模糊」「缺公章」「姓名不符」「已过期」），不要解释"}`;
+                            `你是签证材料初审专员（今天 ${todayStr}）。当前材料类别：「${category}」。\n` +
+                            `以下是该订单与申请人的真实基准数据，请拿材料内容与这些数据逐项交叉核对：\n` +
+                            `${orderAuditContext}\n\n` +
+                            `请重点核查：\n` +
+                            `1. 人物一致：姓名/拼音/护照号/出生日期是否与当前申请人（或同订单申请人）一致，有无张冠李戴；\n` +
+                            `2. 目的地与领区一致：酒店/机票/行程单/预约单/保险的国家与城市是否与订单目的地、申请国轨道、预约递签信息一致；\n` +
+                            `3. 时间逻辑一致：证件/流水/在职证明/预约单是否过期，机票/酒店/保险起止日期是否覆盖表单出行时间且不早于递签日；\n` +
+                            `4. 材料硬伤：画面模糊/反光/关键信息裁切、缺公章或签字、空白损坏、申根保险保额不足3万欧元、明显非签证材料。\n` +
+                            `注意：只在确认存在明确问题时才报异常，信息不足或无法判断不要误报。\n` +
+                            `只返回纯 JSON：{"ok": true或false, "warning": "无问题留空；有问题只写极简短语（14字以内，如「护照号与订单不符」「酒店目的地不符」「保险未覆盖行程」「缺公司公章」「画面模糊」），不要解释"}`;
 
                         let reviewReply = "";
                         if (ext === ".pdf") {
@@ -1495,7 +1601,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                 reviewReply = await llmChat(
                                     [
                                         { role: "system", content: reviewInstruction },
-                                        { role: "user", content: `文件名：${name}\n正文片段：\n${pdf.text.slice(0, 1800)}` },
+                                        { role: "user", content: `文件名：${name}\n正文片段：\n${pdf.text.slice(0, 2200)}` },
                                     ],
                                     { temperature: 0, maxTokens: 180 },
                                 );
@@ -1523,8 +1629,8 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                             if (w) review_warning = w.slice(0, 80);
                         }
                     }
-                } catch {
-                    // 质检异常不阻塞上传归档
+                } catch (err) {
+                    console.warn("[classify-materials] review check error:", err);
                 }
 
                 return {

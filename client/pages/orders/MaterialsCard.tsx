@@ -165,6 +165,7 @@ export function MaterialsCard({
 
     const [saving, setSaving] = useState(false);
     const [packing, setPacking] = useState(false);
+    const [auditingCid, setAuditingCid] = useState<string | null>(null);
     const [newItemText, setNewItemText] = useState<Record<string, string>>({});
     const [uploadingId, setUploadingId] = useState<string | null>(null);
     const [bulkProgress, setBulkProgress] = useState<{
@@ -326,6 +327,51 @@ export function MaterialsCard({
         }
         await saveMap({ ...matMap, [cid]: nextItems });
         toast.success(`已通过 ${count} 份`);
+    };
+
+    const recheckCustomerMaterials = async (cid: string) => {
+        const items = matMap[cid] || [];
+        const withFiles = items.filter((it) => it.file_url);
+        if (withFiles.length === 0) return;
+        setAuditingCid(cid);
+        try {
+            const clsRes: any = await orderApi.pluginAction({
+                id: order.id,
+                plugin_id: STANDARD_PLUGIN_ID,
+                action: "classify-materials",
+                payload: {
+                    customer_id: cid,
+                    files: withFiles.map((it) => ({ filename: it.file_name || it.name, url: it.file_url })),
+                },
+                auth,
+            });
+            const classified: Array<{ url: string; review_warning?: string | null }> = clsRes?.data?.result?.items || [];
+            const warnByUrl = new Map<string, string | null>();
+            for (const row of classified) {
+                if (row?.url) warnByUrl.set(row.url, row.review_warning || null);
+            }
+            let warnCount = 0;
+            const now = Date.now();
+            const nextItems = items.map((it) => {
+                if (!it.file_url || !warnByUrl.has(it.file_url)) return it;
+                const w = warnByUrl.get(it.file_url) || null;
+                if (w) warnCount += 1;
+                return {
+                    ...it,
+                    review_warning: w,
+                    ...(w && it.review_status === "approved"
+                        ? { review_status: "pending_review" as MaterialReviewStatus, status: "preparing" as OrderMaterialStatus }
+                        : {}),
+                    updated_at: now,
+                };
+            });
+            await saveMap({ ...matMap, [cid]: nextItems });
+            toast.success(warnCount > 0 ? `AI 核验完成，发现 ${warnCount} 份异常` : "AI 核验完成，未发现异常");
+        } catch (e: any) {
+            toast.error(`AI 核验失败: ${e?.message || "未知错误"}`);
+        } finally {
+            setAuditingCid(null);
+        }
     };
 
     const handleUpload = async (cid: string, itemId: string, file: File) => {
@@ -743,7 +789,12 @@ export function MaterialsCard({
                 ) : (
                     customers.map((c) => {
                         const items = matMap[c.id] || [];
-                        const cReady = items.filter((it) => it.status === "ready").length;
+                        const cReady = items.filter(
+                            (it) =>
+                                it.status === "ready" &&
+                                !it.needs_replacement &&
+                                (!it.file_url || (it.review_status !== "pending_review" && it.review_status !== "rejected")),
+                        ).length;
                         return (
                             <div key={c.id} className="rounded-lg border p-3">
                                 <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2">
@@ -759,6 +810,18 @@ export function MaterialsCard({
                                         )}
                                     </div>
                                     <div className="flex flex-wrap items-center gap-2">
+                                        {items.some((it) => Boolean(it.file_url)) && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-6 px-2 text-[11px]"
+                                                onClick={() => recheckCustomerMaterials(c.id)}
+                                                disabled={saving || auditingCid === c.id}
+                                            >
+                                                <Sparkles className="mr-1 size-3" />
+                                                {auditingCid === c.id ? "核验中..." : "AI 核验"}
+                                            </Button>
+                                        )}
                                         {items.some((it) => it.file_url && it.review_status !== "approved" && !it.review_warning) && (
                                             <Button
                                                 size="sm"
