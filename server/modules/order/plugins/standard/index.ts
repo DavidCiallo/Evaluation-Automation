@@ -1482,7 +1482,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                             `${custNameHint ? `，申请人：「${custNameHint}」` : ""}` +
                             `${targetCust?.destination ? `，目的地：「${targetCust.destination}」` : ""}。\n` +
                             `请检查该材料是否存在明显硬伤（如：画面模糊/严重反光/关键信息被裁切、空白页/损坏、明显不是签证材料、日期已过期、缺公章或签字、姓名明显非本人、申根保险保额明显不足3万欧元等）。\n` +
-                            `只返回纯 JSON：{"ok": true或false, "warning": "无明显硬伤留空字符串；若有明显问题，用一句简短中文（35字以内）直接指出问题"}`;
+                            `只返回纯 JSON：{"ok": true或false, "warning": "无硬伤留空；有问题只写极简短语（12字以内，如「画面模糊」「缺公章」「姓名不符」「已过期」），不要解释"}`;
 
                         let reviewReply = "";
                         if (ext === ".pdf") {

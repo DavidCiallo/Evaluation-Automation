@@ -94,9 +94,9 @@ async function extractFilesFromDataTransfer(dt: DataTransfer): Promise<File[]> {
 }
 
 const REVIEW_STATUS_META: Record<MaterialReviewStatus, { label: string; cls: string }> = {
-    pending_review: { label: "待复审", cls: "border-amber-200 bg-amber-50 text-amber-700" },
-    approved: { label: "复审通过", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" },
-    rejected: { label: "已驳回", cls: "border-red-200 bg-red-50 text-red-700" },
+    pending_review: { label: "待审", cls: "border-amber-200 bg-amber-50 text-amber-700" },
+    approved: { label: "已审", cls: "border-emerald-200 bg-emerald-50 text-emerald-700" },
+    rejected: { label: "驳回", cls: "border-red-200 bg-red-50 text-red-700" },
 };
 
 function formatDateTime(ts: number): string {
@@ -269,7 +269,7 @@ export function MaterialsCard({
                 : it,
         );
         await saveMap({ ...matMap, [cid]: nextItems });
-        toast.success(decision === "approved" ? "已人工复审通过" : "已驳回该材料，请提醒客户重传");
+        toast.success(decision === "approved" ? "已通过" : "已驳回");
     };
 
     const approveAllSafe = async (cid: string) => {
@@ -290,11 +290,11 @@ export function MaterialsCard({
             return it;
         });
         if (count === 0) {
-            toast.info("没有可直接批量通过的无异常待复审材料（含黄色感叹号的材料请逐份核对）");
+            toast.info("无可一键通过项（异常项需逐份确认）");
             return;
         }
         await saveMap({ ...matMap, [cid]: nextItems });
-        toast.success(`已批量复审通过 ${count} 份无异常材料`);
+        toast.success(`已通过 ${count} 份`);
     };
 
     const handleUpload = async (cid: string, itemId: string, file: File) => {
@@ -529,14 +529,12 @@ export function MaterialsCard({
                 return;
             }
             if (warningCount > 0) {
-                toast.warning(
-                    `已流式归档 ${classifiedCount} 份材料，其中 ${warningCount} 份检出内容异常（已标黄色感叹号），请人工复审`,
-                );
+                toast.warning(`已归档 ${classifiedCount} 份，${warningCount} 份异常`);
             } else {
                 toast.success(
                     extractedNotes.length > 0
-                        ? `已流式识别并质检 ${classifiedCount} 份材料（${extractedNotes.join("；")}），待人工复审`
-                        : `已流式识别并质检 ${classifiedCount} 份材料，待人工复审`,
+                        ? `已归档 ${classifiedCount} 份（${extractedNotes.join("；")}）`
+                        : `已归档 ${classifiedCount} 份`,
                 );
             }
         } catch (e: any) {
@@ -641,7 +639,7 @@ export function MaterialsCard({
                             className="border-amber-300 bg-amber-50 font-normal text-amber-800"
                         >
                             <AlertTriangle className="mr-1 size-3 text-amber-500" />
-                            内容异常 {warningItems}
+                            异常 {warningItems}
                         </Badge>
                     )}
                     {pendingReviewItems > 0 && (
@@ -649,7 +647,7 @@ export function MaterialsCard({
                             variant="outline"
                             className="border-sky-200 bg-sky-50 font-normal text-sky-700"
                         >
-                            待人工复审 {pendingReviewItems}
+                            待审 {pendingReviewItems}
                         </Badge>
                     )}
                 </div>
@@ -814,13 +812,10 @@ export function MaterialsCard({
                                                                 </span>
                                                             )}
                                                             {it.review_warning && (
-                                                                <span
+                                                                <AlertTriangle
                                                                     title={it.review_warning}
-                                                                    className="inline-flex shrink-0 items-center gap-0.5 rounded-full border border-amber-300 bg-amber-100 px-1.5 py-0.5 text-[10px] leading-none font-semibold text-amber-800"
-                                                                >
-                                                                    <AlertTriangle className="size-3 text-amber-600" />
-                                                                    内容预警
-                                                                </span>
+                                                                    className="size-3.5 shrink-0 text-amber-500"
+                                                                />
                                                             )}
                                                             {it.file_url && it.review_status && REVIEW_STATUS_META[it.review_status] && (
                                                                 <span
@@ -836,10 +831,9 @@ export function MaterialsCard({
                                                             )}
                                                         </div>
                                                         {it.review_warning && (
-                                                            <div className="mt-1 ml-5 flex items-start gap-1.5 rounded border border-amber-200 bg-amber-50/90 px-2 py-1 text-xs text-amber-800">
-                                                                <AlertTriangle className="mt-0.5 size-3.5 shrink-0 text-amber-500" />
-                                                                <span>AI 内容质检提醒：{it.review_warning}</span>
-                                                            </div>
+                                                            <p className="pl-5 text-xs text-amber-700">
+                                                                {it.review_warning}
+                                                            </p>
                                                         )}
                                                         {it.note && (
                                                             <p className="text-muted-foreground pl-5 text-xs leading-snug">
@@ -984,7 +978,7 @@ export function MaterialsCard({
                                     {bulkProgress?.cid === c.id ? (
                                         <div className="flex w-full max-w-md flex-col items-center gap-1.5">
                                             <span className="text-foreground font-medium">
-                                                边上传边识别中：已上传 {bulkProgress.uploaded}/{bulkProgress.total} · 已归档{" "}
+                                                上传 {bulkProgress.uploaded}/{bulkProgress.total} · 识别{" "}
                                                 {bulkProgress.classified}/{bulkProgress.total}
                                             </span>
                                             <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
@@ -1006,7 +1000,7 @@ export function MaterialsCard({
                                                             key={af.name}
                                                             className="bg-background max-w-[180px] truncate rounded border px-1.5 py-0.5 text-[10px]"
                                                         >
-                                                            {af.phase === "uploading" ? "上传中" : "AI质检中"}: {af.name}
+                                                            {af.phase === "uploading" ? "上传" : "识别"}: {af.name}
                                                         </span>
                                                     ))}
                                                 </div>
@@ -1015,9 +1009,8 @@ export function MaterialsCard({
                                     ) : (
                                         <>
                                             <span className="text-foreground font-medium">
-                                                支持直接拖拽多个文件或整个文件夹到这里
+                                                拖拽文件或文件夹到此处
                                             </span>
-                                            <span>自动识别材料类型 + AI 质检内容异常（标黄色感叹号）+ 待人工复审</span>
                                             <div className="mt-1 flex flex-wrap items-center justify-center gap-2">
                                                 <label className="hover:bg-accent inline-flex cursor-pointer items-center gap-1 rounded-md border bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors">
                                                     <Upload className="size-3.5" />
