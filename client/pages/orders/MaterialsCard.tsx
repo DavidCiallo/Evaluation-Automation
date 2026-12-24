@@ -176,6 +176,7 @@ export function MaterialsCard({
         activeFiles: Array<{ name: string; phase: "uploading" | "classifying" }>;
     } | null>(null);
     const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
+    const [clearConfirm, setClearConfirm] = useState<{ cid: string; name: string; count: number } | null>(null);
 
     const saveMap = async (nextMap: Record<string, OrderMaterialItem[]>) => {
         setSaving(true);
@@ -372,6 +373,44 @@ export function MaterialsCard({
         } finally {
             setAuditingCid(null);
         }
+    };
+
+    const clearUploadedMaterials = async (cid: string) => {
+        const items = matMap[cid] || [];
+        const uploadedCount = items.filter((it) => Boolean(it.file_url)).length;
+        if (uploadedCount === 0) {
+            setClearConfirm(null);
+            return;
+        }
+        const now = Date.now();
+        const nextItems: OrderMaterialItem[] = [];
+        for (const it of items) {
+            if (it.file_url) {
+                const cached = localPreviewCache.get(it.file_url);
+                if (cached) {
+                    URL.revokeObjectURL(cached);
+                    localPreviewCache.delete(it.file_url);
+                }
+            }
+            // 由批量上传自动生成、非清单项（无 scope 且有 classified_by）：直接移除该行
+            if (!it.scope && it.classified_by && it.file_url) {
+                continue;
+            }
+            // 清单项（初始化清单或手动添加的条目）：保留条目本身，仅移除上传文件与复审状态
+            if (it.file_url) {
+                const { file_url: _u, file_name: _n, classified_by: _cb, review_status: _rs, review_warning: _rw, reviewed_at: _ra, ...rest } = it;
+                nextItems.push({
+                    ...rest,
+                    status: "pending",
+                    updated_at: now,
+                });
+            } else {
+                nextItems.push(it);
+            }
+        }
+        setClearConfirm(null);
+        await saveMap({ ...matMap, [cid]: nextItems });
+        toast.success(`已清空 ${uploadedCount} 份上传材料`);
     };
 
     const handleUpload = async (cid: string, itemId: string, file: File) => {
@@ -834,6 +873,24 @@ export function MaterialsCard({
                                                 一键复审通过
                                             </Button>
                                         )}
+                                        {items.some((it) => Boolean(it.file_url)) && (
+                                            <Button
+                                                size="sm"
+                                                variant="outline"
+                                                className="h-6 border-red-200 bg-red-50/60 px-2 text-[11px] text-red-600 hover:bg-red-100"
+                                                onClick={() =>
+                                                    setClearConfirm({
+                                                        cid: c.id,
+                                                        name: c.name || "未命名客户",
+                                                        count: items.filter((it) => Boolean(it.file_url)).length,
+                                                    })
+                                                }
+                                                disabled={saving || bulkProgress?.cid === c.id}
+                                            >
+                                                <Trash2 className="mr-1 size-3" />
+                                                清空上传材料
+                                            </Button>
+                                        )}
                                         {items.length > 0 && cReady < items.length && (
                                             <Button
                                                 size="sm"
@@ -1185,6 +1242,29 @@ export function MaterialsCard({
                         ) : preview ? (
                             <iframe src={preview.url} title={preview.name} className="h-full w-full" />
                         ) : null}
+                    </div>
+                </DialogContent>
+            </Dialog>
+            <Dialog open={!!clearConfirm} onOpenChange={(o) => !o && setClearConfirm(null)}>
+                <DialogContent className="sm:max-w-md">
+                    <DialogHeader>
+                        <DialogTitle>清空上传材料</DialogTitle>
+                    </DialogHeader>
+                    <p className="text-muted-foreground text-sm">
+                        确认清空「{clearConfirm?.name}」已上传的 {clearConfirm?.count || 0} 份材料？已初始化的清单项会保留，仅删除上传的文件。
+                    </p>
+                    <div className="mt-2 flex justify-end gap-2">
+                        <Button size="sm" variant="outline" onClick={() => setClearConfirm(null)} disabled={saving}>
+                            取消
+                        </Button>
+                        <Button
+                            size="sm"
+                            variant="destructive"
+                            onClick={() => clearConfirm && clearUploadedMaterials(clearConfirm.cid)}
+                            disabled={saving}
+                        >
+                            确认清空
+                        </Button>
                     </div>
                 </DialogContent>
             </Dialog>
