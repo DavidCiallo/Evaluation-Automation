@@ -42,6 +42,20 @@ import {
 
 const IGNORED_FILE_RE = /^(\.DS_Store|Thumbs\.db|desktop\.ini|~\$.*|\._.*)$/i;
 
+// 缓存本机刚上传文件的 Blob URL（按服务端 file_url 索引），本机预览 0ms 秒开，他人访问自动回退远程 URL
+const localPreviewCache = new Map<string, string>();
+
+function cacheLocalPreview(remoteUrl: string, file: File) {
+    if (!remoteUrl || !file) return;
+    const prev = localPreviewCache.get(remoteUrl);
+    if (prev) URL.revokeObjectURL(prev);
+    localPreviewCache.set(remoteUrl, URL.createObjectURL(file));
+}
+
+function resolvePreviewUrl(remoteUrl: string): string {
+    return localPreviewCache.get(remoteUrl) || remoteUrl;
+}
+
 function isIgnoredFile(name: string): boolean {
     return !name || IGNORED_FILE_RE.test(name);
 }
@@ -319,6 +333,7 @@ export function MaterialsCard({
                 throw new Error(json?.message || "上传失败");
             }
             const uploaded = json.data as { url: string; filename: string };
+            cacheLocalPreview(uploaded.url, file);
             // 同步触发 AI 内容质检
             let reviewWarning: string | null = null;
             try {
@@ -433,6 +448,7 @@ export function MaterialsCard({
                     return;
                 }
                 const uploadedUrl = String(json.data.url);
+                cacheLocalPreview(uploadedUrl, file);
                 uploadedCount += 1;
                 activeMap.set(file.name, "classifying");
                 syncProgress();
@@ -779,7 +795,7 @@ export function MaterialsCard({
                                                                             recategorizeItem(c.id, it.id, nextVal);
                                                                         }
                                                                     }}
-                                                                    className={`h-7 min-w-0 max-w-[calc(100%-1.25rem)] cursor-pointer rounded border bg-background px-1.5 text-xs font-medium outline-none transition-colors sm:h-6 sm:max-w-[160px] ${
+                                                                    className={`h-7 min-w-0 max-w-[calc(100%-1.25rem)] cursor-pointer rounded border bg-background px-1.5 text-xs font-medium outline-none transition-colors sm:h-6 sm:w-[136px] sm:shrink-0 ${
                                                                         it.name === "其他材料"
                                                                             ? "border-amber-300 text-amber-800 hover:border-amber-400"
                                                                             : "border-transparent hover:border-input"
@@ -796,7 +812,7 @@ export function MaterialsCard({
                                                             )}
                                                             {clsBadge && (
                                                                 <span
-                                                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${clsBadge.cls}`}
+                                                                    className={`inline-flex w-14 shrink-0 items-center justify-center rounded-full border py-0.5 text-center text-[10px] leading-none font-medium ${clsBadge.cls}`}
                                                                 >
                                                                     {clsBadge.label}
                                                                 </span>
@@ -819,16 +835,30 @@ export function MaterialsCard({
                                                             )}
                                                             {it.file_url && it.review_status && REVIEW_STATUS_META[it.review_status] && (
                                                                 <span
-                                                                    className={`inline-flex shrink-0 items-center rounded-full border px-1.5 py-0.5 text-[10px] leading-none font-medium ${REVIEW_STATUS_META[it.review_status].cls}`}
+                                                                    className={`inline-flex w-10 shrink-0 items-center justify-center rounded-full border py-0.5 text-center text-[10px] leading-none font-medium ${REVIEW_STATUS_META[it.review_status].cls}`}
                                                                 >
                                                                     {REVIEW_STATUS_META[it.review_status].label}
                                                                 </span>
                                                             )}
-                                                            {it.file_name && (
+                                                            {it.file_name && it.file_url ? (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() =>
+                                                                        setPreview({
+                                                                            url: resolvePreviewUrl(it.file_url!),
+                                                                            name: it.file_name || it.name,
+                                                                        })
+                                                                    }
+                                                                    title="点击预览（本机上传直接本地秒开）"
+                                                                    className="text-muted-foreground hover:text-primary max-w-[180px] cursor-pointer truncate text-left text-xs underline-offset-2 hover:underline"
+                                                                >
+                                                                    ({it.file_name})
+                                                                </button>
+                                                            ) : it.file_name ? (
                                                                 <span className="text-muted-foreground max-w-[180px] truncate text-xs">
                                                                     ({it.file_name})
                                                                 </span>
-                                                            )}
+                                                            ) : null}
                                                         </div>
                                                         {it.review_warning && (
                                                             <p className="pl-5 text-xs text-amber-700">
@@ -891,7 +921,7 @@ export function MaterialsCard({
                                                                 title="预览附件"
                                                                 onClick={() =>
                                                                     setPreview({
-                                                                        url: it.file_url!,
+                                                                        url: resolvePreviewUrl(it.file_url!),
                                                                         name: it.file_name || it.name,
                                                                     })
                                                                 }
@@ -1061,7 +1091,7 @@ export function MaterialsCard({
                         <DialogTitle className="truncate">{preview?.name}</DialogTitle>
                     </DialogHeader>
                     <div className="min-h-0 flex-1 overflow-auto rounded-md border bg-zinc-50">
-                        {preview && /\.(png|jpe?g|gif|webp)$/i.test(preview.url) ? (
+                        {preview && /\.(png|jpe?g|gif|webp)$/i.test(preview.name || preview.url) ? (
                             <img
                                 src={preview.url}
                                 alt={preview.name}
