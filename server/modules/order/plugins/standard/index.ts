@@ -1037,7 +1037,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
         "classify-materials": async (order: OrderEntity, payload: any) => {
             const fs = await import("fs");
             const path = await import("path");
-            const { extractPdfText, parseVfsAppointmentPdf } = await import("../../../../lib/vfs-pdf");
+            const { extractPdfTextAsync, extractPdfEmbeddedJpegs, parseVfsAppointmentPdf } = await import("../../../../lib/vfs-pdf");
             const { isLlmConfigured, llmChat, extractJson } = await import("../../../../lib/llm");
 
             const files = Array.isArray(payload?.files) ? payload.files : [];
@@ -1350,17 +1350,30 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 const ext = path.extname(name || diskPath).toLowerCase();
                 let cachedPdfBuf: Buffer | null = null;
                 let cachedPdfText: string | null = null;
+                let cachedPdfJpegs: string[] | null = null;
                 let cachedImageDataUrl: string | null = null;
 
-                const ensurePdf = () => {
+                const ensurePdf = async () => {
                     if (!diskPath || ext !== ".pdf") return null;
                     if (!cachedPdfBuf) {
                         cachedPdfBuf = fs.readFileSync(diskPath);
                     }
                     if (cachedPdfText === null) {
-                        cachedPdfText = extractPdfText(cachedPdfBuf).replace(/\s+/g, " ").trim();
+                        const rawText = await extractPdfTextAsync(cachedPdfBuf, 6);
+                        cachedPdfText = rawText.replace(/\s+/g, " ").trim();
                     }
                     return { buf: cachedPdfBuf, text: cachedPdfText };
+                };
+
+                const ensurePdfJpegDataUrls = () => {
+                    if (!diskPath || ext !== ".pdf") return [];
+                    if (cachedPdfJpegs !== null) return cachedPdfJpegs;
+                    if (!cachedPdfBuf) {
+                        cachedPdfBuf = fs.readFileSync(diskPath);
+                    }
+                    const imgs = extractPdfEmbeddedJpegs(cachedPdfBuf, 2);
+                    cachedPdfJpegs = imgs.map((b) => `data:image/jpeg;base64,${b.toString("base64")}`);
+                    return cachedPdfJpegs;
                 };
 
                 const ensureImageDataUrl = () => {
@@ -1379,7 +1392,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     // Tier 2: PDF 正文提取 -> 关键词 -> LLM 兜底
                     if (ext === ".pdf") {
                         try {
-                            const pdf = ensurePdf();
+                            const pdf = await ensurePdf();
                             if (pdf && pdf.text.length > 20) {
                                 for (const [re, cat] of PDF_CONTENT_RULES) {
                                     if (re.test(pdf.text)) {
@@ -1451,7 +1464,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                 let extracted: ExtractedAppointment | ExtractedPassport | undefined;
                 if (category === "签证申请表/预约单" && ext === ".pdf" && diskPath) {
                     try {
-                        const pdf = ensurePdf();
+                        const pdf = await ensurePdf();
                         if (pdf) {
                             const parsed = parseVfsAppointmentPdf(pdf.buf);
                             const firstTime = parsed.applicants[0]?.appointment_time || "";
@@ -1499,7 +1512,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                 );
                             }
                         } else if (ext === ".pdf") {
-                            const pdf = ensurePdf();
+                            const pdf = await ensurePdf();
                             if (pdf && pdf.text.length > 20) {
                                 reply = await llmChat(
                                     [
@@ -1587,24 +1600,43 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                             `以下是该订单与申请人的真实基准数据，请拿材料内容与这些数据逐项交叉核对：\n` +
                             `${orderAuditContext}\n\n` +
                             `请重点核查：\n` +
-                            `1. 人物一致：姓名/拼音/护照号/出生日期是否与当前申请人（或同订单申请人）一致，有无张冠李戴；\n` +
+                            `1. 人物一致（最高优先级）：仔细核对文档中出现的中文姓名、拼音姓名、护照号、身份证号、出生日期，只要明确出现其他人的名字（不在本订单申请人名单内），必须判为不通过（例如「非本人(文档为刘忆)」）；\n` +
                             `2. 目的地与领区一致：酒店/机票/行程单/预约单/保险的国家与城市是否与订单目的地、申请国轨道、预约递签信息一致；\n` +
                             `3. 时间逻辑一致：证件/流水/在职证明/预约单是否过期，机票/酒店/保险起止日期是否覆盖表单出行时间且不早于递签日；\n` +
                             `4. 材料硬伤：画面模糊/反光/关键信息裁切、缺公章或签字、空白损坏、申根保险保额不足3万欧元、明显非签证材料。\n` +
-                            `注意：只在确认存在明确问题时才报异常，信息不足或无法判断不要误报。\n` +
-                            `只返回纯 JSON：{"ok": true或false, "warning": "无问题留空；有问题只写极简短语（14字以内，如「护照号与订单不符」「酒店目的地不符」「保险未覆盖行程」「缺公司公章」「画面模糊」），不要解释"}`;
+                            `只返回纯 JSON：{"ok": true或false, "warning": "无问题留空；有问题只写极简短语（16字以内，如「非本人(文档为刘忆)」「护照号不符」「目的地不符」「已过期」「缺公章」），不要解释"}`;
 
                         let reviewReply = "";
                         if (ext === ".pdf") {
-                            const pdf = ensurePdf();
-                            if (pdf && pdf.text.length > 20) {
+                            const pdf = await ensurePdf();
+                            if (pdf && pdf.text.length >= 20) {
                                 reviewReply = await llmChat(
                                     [
                                         { role: "system", content: reviewInstruction },
-                                        { role: "user", content: `文件名：${name}\n正文片段：\n${pdf.text.slice(0, 2200)}` },
+                                        { role: "user", content: `文件名：${name}\n正文内容：\n${pdf.text.slice(0, 2600)}` },
                                     ],
                                     { temperature: 0, maxTokens: 180 },
                                 );
+                            } else {
+                                // 扫描版/纯图片 PDF：提取内嵌 JPEG 页面直接交由多模态 Vision 模型审阅
+                                const pdfImgs = ensurePdfJpegDataUrls();
+                                if (pdfImgs.length > 0) {
+                                    reviewReply = await llmChat(
+                                        [
+                                            {
+                                                role: "user",
+                                                content: [
+                                                    { type: "text", text: `${reviewInstruction}\n文件名：${name}` },
+                                                    ...pdfImgs.map((u) => ({
+                                                        type: "image_url" as const,
+                                                        image_url: { url: u, detail: "auto" as const },
+                                                    })),
+                                                ],
+                                            },
+                                        ],
+                                        { temperature: 0, maxTokens: 180 },
+                                    );
+                                }
                             }
                         } else if (IMAGE_MIME[ext]) {
                             const dataUrl = ensureImageDataUrl();
@@ -1614,8 +1646,8 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                         {
                                             role: "user",
                                             content: [
-                                                { type: "text", text: reviewInstruction },
-                                                { type: "image_url", image_url: { url: dataUrl, detail: "low" } },
+                                                { type: "text", text: `${reviewInstruction}\n文件名：${name}` },
+                                                { type: "image_url", image_url: { url: dataUrl, detail: "auto" } },
                                             ],
                                         },
                                     ],

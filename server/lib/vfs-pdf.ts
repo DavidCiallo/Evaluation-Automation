@@ -171,3 +171,76 @@ export function parseVfsAppointmentPdf(raw: Buffer): VfsAppointmentPdf {
 
     return { center, city, group_urn, applicants, raw_text: text };
 }
+
+/**
+ * 完整 Unicode PDF 文本提取（基于 pdfjs-dist，支持中文/CID 字体/TJ 数组/压缩流），
+ * 失败时自动回退到零依赖 extractPdfText。
+ */
+export async function extractPdfTextAsync(raw: Buffer, maxPages = 6): Promise<string> {
+    try {
+        const pdfjs: any = await import("pdfjs-dist/legacy/build/pdf.mjs");
+        const loadingTask = pdfjs.getDocument({
+            data: new Uint8Array(raw),
+            useSystemFonts: true,
+            disableFontFace: true,
+            isEvalSupported: false,
+            verbosity: 0,
+        });
+        const doc = await loadingTask.promise;
+        const pageCount = Math.min(doc.numPages || 0, maxPages);
+        const pages: string[] = [];
+        for (let i = 1; i <= pageCount; i++) {
+            const page = await doc.getPage(i);
+            const content = await page.getTextContent();
+            const line = (content.items || [])
+                .map((it: any) => (typeof it?.str === "string" ? it.str : ""))
+                .join(" ")
+                .replace(/\s+/g, " ")
+                .trim();
+            if (line) pages.push(line);
+        }
+        await doc.destroy().catch(() => {});
+        const joined = pages.join("\n").trim();
+        if (joined) return joined;
+    } catch {
+        // fallback below
+    }
+    return extractPdfText(raw);
+}
+
+/**
+ * 从扫描版/图片型 PDF 中直接提取内嵌 JPEG 页面（/DCTDecode 原生字节，零原生依赖），
+ * 用于 pdfjs 无文字层时回退给多模态 Vision 模型识图审阅。
+ */
+export function extractPdfEmbeddedJpegs(raw: Buffer, maxImages = 2, minBytes = 5_000, maxBytes = 3_500_000): Buffer[] {
+    const out: Buffer[] = [];
+    let pos = 0;
+    while (pos < raw.length - 4 && out.length < maxImages) {
+        // JPEG SOI marker: FF D8 FF
+        const start = raw.indexOf(Buffer.from([0xff, 0xd8, 0xff]), pos);
+        if (start < 0) break;
+        // 查找对应的 EOI marker: FF D9（从 start+2 之后搜索，支持跳过过小缩略图）
+        let end = -1;
+        let searchFrom = start + 2;
+        while (searchFrom < raw.length - 1) {
+            const eoi = raw.indexOf(Buffer.from([0xff, 0xd9]), searchFrom);
+            if (eoi < 0) break;
+            const len = eoi + 2 - start;
+            if (len > maxBytes) break;
+            // 下一个字节通常是 endstream / 换行，确认不是内部伪 EOI
+            const next = raw.slice(eoi + 2, Math.min(raw.length, eoi + 24)).toString("latin1");
+            if (next.includes("endstream") || len >= minBytes) {
+                end = eoi + 2;
+                if (next.includes("endstream")) break;
+            }
+            searchFrom = eoi + 2;
+        }
+        if (end > start && end - start >= minBytes && end - start <= maxBytes) {
+            out.push(raw.subarray(start, end));
+            pos = end;
+        } else {
+            pos = start + 3;
+        }
+    }
+    return out;
+}

@@ -1044,16 +1044,32 @@ export function MaterialsCard({
                                                                 )}
                                                             </div>
                                                         )}
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => cycleStatus(c.id, it.id)}
-                                                            disabled={saving}
-                                                            title="点击切换状态"
-                                                            className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${meta.cls}`}
-                                                        >
-                                                            <Icon className="size-3" />
-                                                            {meta.label}
-                                                        </button>
+                                                        {(() => {
+                                                            const statusLabel =
+                                                                it.file_url && it.status === "preparing"
+                                                                    ? it.review_status === "rejected"
+                                                                        ? "已驳回"
+                                                                        : "待复审"
+                                                                    : meta.label;
+                                                            const statusCls =
+                                                                it.file_url && it.status === "preparing"
+                                                                    ? it.review_status === "rejected"
+                                                                        ? "bg-red-50 text-red-700 border-red-200 hover:bg-red-100"
+                                                                        : "bg-sky-50 text-sky-700 border-sky-200 hover:bg-sky-100"
+                                                                    : meta.cls;
+                                                            return (
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => cycleStatus(c.id, it.id)}
+                                                                    disabled={saving}
+                                                                    title="点击切换状态"
+                                                                    className={`inline-flex cursor-pointer items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors ${statusCls}`}
+                                                                >
+                                                                    <Icon className="size-3" />
+                                                                    {statusLabel}
+                                                                </button>
+                                                            );
+                                                        })()}
 
                                                         {it.file_url && (
                                                             <Button
