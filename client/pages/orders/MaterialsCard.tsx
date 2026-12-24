@@ -155,9 +155,10 @@ export function MaterialsCard({
     const [uploadingId, setUploadingId] = useState<string | null>(null);
     const [bulkProgress, setBulkProgress] = useState<{
         cid: string;
-        done: number;
+        uploaded: number;
+        classified: number;
         total: number;
-        phase: "uploading" | "classifying";
+        activeFiles: Array<{ name: string; phase: "uploading" | "classifying" }>;
     } | null>(null);
     const [preview, setPreview] = useState<{ url: string; name: string } | null>(null);
 
@@ -366,73 +367,100 @@ export function MaterialsCard({
             toast.info("未检测到可上传的有效文件");
             return;
         }
-        setBulkProgress({ cid, done: 0, total: files.length, phase: "uploading" });
-        try {
-            const uploaded: Array<{ filename: string; url: string }> = [];
-            let doneCount = 0;
-            const BATCH = 4;
-            for (let i = 0; i < files.length; i += BATCH) {
-                const slice = files.slice(i, i + BATCH);
-                await Promise.all(
-                    slice.map(async (file) => {
-                        const base64 = await new Promise<string>((resolve, reject) => {
-                            const reader = new FileReader();
-                            reader.onload = () => {
-                                const res = String(reader.result || "");
-                                resolve(res.includes(",") ? res.split(",")[1] : res);
-                            };
-                            reader.onerror = () => reject(new Error("读取文件失败"));
-                            reader.readAsDataURL(file);
-                        });
-                        const resp = await fetch("/api/survey/upload", {
-                            method: "POST",
-                            headers: { "Content-Type": "application/json" },
-                            body: JSON.stringify({ filename: file.name, data: base64 }),
-                        });
-                        const json = await resp.json();
-                        if (json?.success && json?.data?.url) {
-                            uploaded.push({ filename: file.name, url: json.data.url });
-                        }
-                        doneCount += 1;
-                        setBulkProgress({ cid, done: doneCount, total: files.length, phase: "uploading" });
-                    }),
-                );
-            }
-            if (uploaded.length === 0) {
-                toast.error("没有文件上传成功");
-                return;
-            }
-            setBulkProgress({ cid, done: files.length, total: files.length, phase: "classifying" });
-            const clsRes: any = await orderApi.pluginAction({
-                id: order.id,
-                plugin_id: STANDARD_PLUGIN_ID,
-                action: "classify-materials",
-                payload: { customer_id: cid, files: uploaded },
-                auth,
-            });
-            const classified: Array<{
-                filename: string;
-                url: string;
-                category: string;
-                method?: MaterialClassificationMethod;
-                review_warning?: string | null;
-                extracted?:
-                    | { kind: "appointment"; actual_place?: string; city?: string; applicants?: any[] }
-                    | {
-                          kind: "passport";
-                          surname_pinyin?: string;
-                          givenname_pinyin?: string;
-                          passport_no?: string;
-                          dob?: string;
-                          gender?: string;
-                          passport_expiry?: string;
-                      };
-            }> = clsRes?.data?.result?.items || uploaded.map((u) => ({ ...u, category: "其他材料", method: "fallback" as const }));
+        const total = files.length;
+        let uploadedCount = 0;
+        let classifiedCount = 0;
+        let warningCount = 0;
+        const extractedNotes: string[] = [];
+        const activeMap = new Map<string, "uploading" | "classifying">();
 
-            const existing = [...(matMap[cid] || [])];
-            const extractedNotes: string[] = [];
-            let warningCount = 0;
-            for (const item of classified) {
+        const syncProgress = () => {
+            setBulkProgress({
+                cid,
+                uploaded: uploadedCount,
+                classified: classifiedCount,
+                total,
+                activeFiles: [...activeMap.entries()].map(([name, phase]) => ({ name, phase })),
+            });
+        };
+        syncProgress();
+
+        // 维护本轮并发共享的工作副本 + 串行保存队列，确保每个文件识别完立刻落库并实时显示，不会互相覆盖
+        const workingItems: OrderMaterialItem[] = [...(matMap[cid] || [])];
+        let saveChain = Promise.resolve();
+        const enqueueSave = () => {
+            const snapshot = [...workingItems];
+            saveChain = saveChain.then(async () => {
+                try {
+                    await orderApi.pluginAction({
+                        id: order.id,
+                        plugin_id: STANDARD_PLUGIN_ID,
+                        action: "save-materials",
+                        payload: { materials_by_customer: { ...matMap, [cid]: snapshot } },
+                        auth,
+                    });
+                    await reload();
+                } catch {
+                    // 最终结束后还会统一兜底保存
+                }
+            });
+            return saveChain;
+        };
+
+        const processOne = async (file: File) => {
+            const key = `${file.name}_${Math.random().toString(36).slice(2, 5)}`;
+            activeMap.set(file.name, "uploading");
+            syncProgress();
+            try {
+                const base64 = await new Promise<string>((resolve, reject) => {
+                    const reader = new FileReader();
+                    reader.onload = () => {
+                        const res = String(reader.result || "");
+                        resolve(res.includes(",") ? res.split(",")[1] : res);
+                    };
+                    reader.onerror = () => reject(new Error("读取文件失败"));
+                    reader.readAsDataURL(file);
+                });
+                const resp = await fetch("/api/survey/upload", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ filename: file.name, data: base64 }),
+                });
+                const json = await resp.json();
+                if (!json?.success || !json?.data?.url) {
+                    activeMap.delete(file.name);
+                    syncProgress();
+                    return;
+                }
+                const uploadedUrl = String(json.data.url);
+                uploadedCount += 1;
+                activeMap.set(file.name, "classifying");
+                syncProgress();
+
+                // 边上传边异步识别：单个文件传完立即触发识别与内容质检
+                let item: {
+                    filename: string;
+                    url: string;
+                    category: string;
+                    method?: MaterialClassificationMethod;
+                    review_warning?: string | null;
+                    extracted?: any;
+                } = { filename: file.name, url: uploadedUrl, category: "其他材料", method: "fallback" };
+
+                try {
+                    const clsRes: any = await orderApi.pluginAction({
+                        id: order.id,
+                        plugin_id: STANDARD_PLUGIN_ID,
+                        action: "classify-materials",
+                        payload: { customer_id: cid, files: [{ filename: file.name, url: uploadedUrl }] },
+                        auth,
+                    });
+                    const first = clsRes?.data?.result?.items?.[0];
+                    if (first) item = first;
+                } catch {
+                    // fallback to 其他材料
+                }
+
                 if (item.review_warning) warningCount += 1;
                 if (item.extracted?.kind === "appointment") {
                     const summary = item.extracted.actual_place || item.extracted.city;
@@ -441,15 +469,15 @@ export function MaterialsCard({
                     extractedNotes.push(`已识别护照号：${item.extracted.passport_no}`);
                 }
 
-                const hitIdx = existing.findIndex(
+                const hitIdx = workingItems.findIndex(
                     (it) =>
                         (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
                         (!it.file_url || it.needs_replacement),
                 );
                 const nextStatus: OrderMaterialStatus = item.review_warning ? "preparing" : "ready";
                 if (hitIdx >= 0) {
-                    existing[hitIdx] = {
-                        ...existing[hitIdx],
+                    workingItems[hitIdx] = {
+                        ...workingItems[hitIdx],
                         file_url: item.url,
                         file_name: item.filename,
                         status: nextStatus,
@@ -459,8 +487,8 @@ export function MaterialsCard({
                         updated_at: Date.now(),
                     };
                 } else {
-                    existing.push({
-                        id: `mat_${cid}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+                    workingItems.push({
+                        id: `mat_${cid}_${Date.now().toString(36)}_${key.slice(-3)}`,
                         name: item.category,
                         status: nextStatus,
                         file_url: item.url,
@@ -471,17 +499,44 @@ export function MaterialsCard({
                         updated_at: Date.now(),
                     });
                 }
+
+                classifiedCount += 1;
+                activeMap.delete(file.name);
+                syncProgress();
+                // 识别完一个立刻落库并刷新界面，实现「边上传边逐个出结果」
+                void enqueueSave();
+            } catch {
+                activeMap.delete(file.name);
+                syncProgress();
             }
-            await saveMap({ ...matMap, [cid]: existing });
+        };
+
+        try {
+            let cursor = 0;
+            const CONCURRENCY = Math.min(3, total);
+            await Promise.all(
+                Array.from({ length: CONCURRENCY }, async () => {
+                    while (true) {
+                        const idx = cursor++;
+                        if (idx >= total) break;
+                        await processOne(files[idx]);
+                    }
+                }),
+            );
+            await saveChain;
+            if (classifiedCount === 0) {
+                toast.error("没有文件上传成功");
+                return;
+            }
             if (warningCount > 0) {
                 toast.warning(
-                    `已归档 ${classified.length} 份材料，其中 ${warningCount} 份检出内容异常（已标黄色感叹号），请人工复审`,
+                    `已流式归档 ${classifiedCount} 份材料，其中 ${warningCount} 份检出内容异常（已标黄色感叹号），请人工复审`,
                 );
             } else {
                 toast.success(
                     extractedNotes.length > 0
-                        ? `已智能识别并质检 ${classified.length} 份材料（${extractedNotes.join("；")}），待人工复审`
-                        : `已智能识别并质检 ${classified.length} 份材料，待人工复审`,
+                        ? `已流式识别并质检 ${classifiedCount} 份材料（${extractedNotes.join("；")}），待人工复审`
+                        : `已流式识别并质检 ${classifiedCount} 份材料，待人工复审`,
                 );
             }
         } catch (e: any) {
@@ -927,20 +982,35 @@ export function MaterialsCard({
                                 >
                                     <Upload className="text-primary/70 size-5" />
                                     {bulkProgress?.cid === c.id ? (
-                                        <div className="flex w-full max-w-xs flex-col items-center gap-1.5">
+                                        <div className="flex w-full max-w-md flex-col items-center gap-1.5">
                                             <span className="text-foreground font-medium">
-                                                {bulkProgress.phase === "uploading"
-                                                    ? `正在上传文件 (${bulkProgress.done}/${bulkProgress.total})...`
-                                                    : `正在 AI 识别类型与内容质检 (${bulkProgress.total} 份)...`}
+                                                边上传边识别中：已上传 {bulkProgress.uploaded}/{bulkProgress.total} · 已归档{" "}
+                                                {bulkProgress.classified}/{bulkProgress.total}
                                             </span>
                                             <div className="bg-muted h-1.5 w-full overflow-hidden rounded-full">
                                                 <div
                                                     className="bg-primary h-full transition-all duration-200"
                                                     style={{
-                                                        width: `${Math.round((bulkProgress.done / Math.max(1, bulkProgress.total)) * 100)}%`,
+                                                        width: `${Math.round(
+                                                            ((bulkProgress.uploaded * 0.4 + bulkProgress.classified * 0.6) /
+                                                                Math.max(1, bulkProgress.total)) *
+                                                                100,
+                                                        )}%`,
                                                     }}
                                                 />
                                             </div>
+                                            {bulkProgress.activeFiles.length > 0 && (
+                                                <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                                                    {bulkProgress.activeFiles.map((af) => (
+                                                        <span
+                                                            key={af.name}
+                                                            className="bg-background max-w-[180px] truncate rounded border px-1.5 py-0.5 text-[10px]"
+                                                        >
+                                                            {af.phase === "uploading" ? "上传中" : "AI质检中"}: {af.name}
+                                                        </span>
+                                                    ))}
+                                                </div>
+                                            )}
                                         </div>
                                     ) : (
                                         <>

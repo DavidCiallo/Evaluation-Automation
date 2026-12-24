@@ -1083,29 +1083,34 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             };
 
             const FILENAME_RULES: Array<[RegExp, string]> = [
-                [/护照|passport/i, "护照首页"],
-                [/申请表|预约单|application|appointment|tls|vfs|fv/i, "签证申请表/预约单"],
-                [/机票|航班|flight|ticket|eticket|itinerary.*flight/i, "机票预订单"],
+                [/预约信|预约单|申请表|审核表|签证中心|appointment|application|checklist|\btls\b|\bvfs\b|\bfv\b|\bvisa\b/i, "签证申请表/预约单"],
+                [/解释信|同意函|声明书|说明信|cover\s*letter|consent|declaration|explanation/i, "解释信/同意函"],
+                [/证件照|白底照|大一寸|小二寸|照片|\bphoto\b|portrait|id[\s_-]*photo/i, "证件照"],
+                [/机票|航班|air\s*ticket|flight|e-?ticket|boarding|itinerary[\s+&-]*ticket|\bticket\b/i, "机票预订单"],
                 [/酒店|住宿|hotel|booking|accommodation/i, "酒店预订单"],
-                [/行程|itinerary|schedule|plan/i, "行程单"],
-                [/在职|在读|工作证明|营业执照|employment|student|school|offer|cas|i-20/i, "在职/在读证明"],
-                [/流水|银行|存款|资产|bank|statement|balance/i, "银行流水"],
-                [/保险|insurance/i, "旅行保险"],
+                [/行程|itinerary|schedule|travel\s*plan/i, "行程单"],
+                // 社保/个税/营业执照必须在旅行保险之前匹配，避免 Social Insurance 误判为旅行保险
+                [/社保|社会保险|social\s*insurance|个税|完税|纳税|income\s*tax|tax\s*payment|营业执照|business\s*license|在职|在读|工作证明|准假|employment|student|school|offer|\bcas\b|i-20/i, "在职/在读证明"],
+                [/保单|旅行保险|医疗保险|境外险|保险|travel\s*insurance|medical\s*insurance|insurance|policy/i, "旅行保险"],
+                [/户口|身份证|结婚证|出生证|亲属|关系证明|identity\s*card|id\s*card|household\s*register|hukou|marriage|birth|family/i, "身份/亲属证明"],
+                [/流水|银行|存款|资产|房产|车产|bank|statement|balance|deposit|asset/i, "银行流水"],
                 [/邀请|invitation/i, "邀请函"],
-                [/户口|身份证|结婚|出生|亲属|idcard|hukou/i, "身份/亲属证明"],
+                [/护照|passport/i, "护照首页"],
             ];
 
             const PDF_CONTENT_RULES: Array<[RegExp, string]> = [
-                [/中华人民共和国护照|passport\s*(no|number)|surname[\s\S]{0,40}given\s*name|护照号/i, "护照首页"],
-                [/appointment\s*(letter|confirmation|date)|visa\s*application\s*(centre|form)|tlscontact|vfs\s*global|france-visas|预约单|预约信|签证申请表/i, "签证申请表/预约单"],
+                // 预约单/保单必须在护照与酒店之前匹配（预约信正文含 Passport Number，保单含住宿/行程字样）
+                [/appointment\s*(letter|confirmation|date)|visa\s*application\s*(centre|center|form)|tlscontact|vfs\s*global|france-visas|预约单|预约信|签证申请表/i, "签证申请表/预约单"],
+                [/travel\s*insurance|policy\s*(no|number)|insured\s*person|schengen[\s\S]{0,40}insurance|旅行保险|电子保单|保险单|保单号|境外医疗保险/i, "旅行保险"],
                 [/e-?ticket|boarding\s*pass|flight\s*(no|number|itinerary|booking)|airline|电子客票|客票行程单|航班号|机票预订单/i, "机票预订单"],
                 [/hotel\s*(booking|confirmation|reservation)|check-?in[\s\S]{0,60}check-?out|booking\.com|agoda|accommodation|酒店预订单|入住日期|退房日期/i, "酒店预订单"],
                 [/bank\s*statement|account\s*balance|transaction\s*(history|details)|银行流水|账户余额|交易明细|活期明细|存款证明/i, "银行流水"],
-                [/certificate\s*of\s*employment|leave\s*approval|monthly\s*salary|student\s*status|enrollment|在职证明|在读证明|工作证明|准假证明|营业执照/i, "在职/在读证明"],
-                [/travel\s*insurance|policy\s*(no|number)|insured\s*person|schengen[\s\S]{0,40}insurance|旅行保险|保险单|保单号|境外医疗保险/i, "旅行保险"],
+                [/certificate\s*of\s*employment|leave\s*approval|monthly\s*salary|student\s*status|enrollment|business\s*license|social\s*insurance|income\s*tax|在职证明|在读证明|工作证明|准假证明|营业执照|社会保险|个人所得税|完税证明/i, "在职/在读证明"],
                 [/invitation\s*letter|hereby\s*invite|邀请函|邀请信/i, "邀请函"],
+                [/cover\s*letter|consent\s*letter|解释信|同意函|情况说明/i, "解释信/同意函"],
                 [/travel\s*itinerary|day\s*1[\s\S]{0,120}day\s*2|行程单|行程安排/i, "行程单"],
-                [/resident\s*identity|marriage\s*certificate|birth\s*certificate|户口本|身份证|结婚证|出生证明|亲属关系证明/i, "身份/亲属证明"],
+                [/resident\s*identity|household\s*register|marriage\s*certificate|birth\s*certificate|户口本|居民身份证|身份证|结婚证|出生证明|亲属关系证明/i, "身份/亲属证明"],
+                [/中华人民共和国护照|passport\s*(no|number)|surname[\s\S]{0,40}given\s*name|护照号/i, "护照首页"],
             ];
 
             const CITY_ALIASES: Array<[RegExp, string]> = [

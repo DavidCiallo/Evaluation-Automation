@@ -112,6 +112,7 @@ export type MaterialClassificationMethod = "filename" | "pdf_rule" | "pdf_llm" |
 
 export const MATERIAL_CATEGORIES = [
     "护照首页",
+    "证件照",
     "签证申请表/预约单",
     "机票预订单",
     "酒店预订单",
@@ -121,6 +122,7 @@ export const MATERIAL_CATEGORIES = [
     "旅行保险",
     "邀请函",
     "身份/亲属证明",
+    "解释信/同意函",
     "其他材料",
 ] as const;
 
