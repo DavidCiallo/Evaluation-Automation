@@ -794,8 +794,60 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             const tracks = Array.isArray(std.country_tracks) ? std.country_tracks.map((t) => ({ ...t })) : [];
             const activeTracks = tracks.filter((t) => (t.status as string) === "active" || t.status !== "archived");
             let tracksChanged = false;
+            const bookedAccounts = activeAccounts.filter((a: any) => String(a.actual_place || "").trim());
+
+            // VisaGo 来源订单只要已约到日期，直接自动锁定最终递签国家（committed）
+            const isVisagoOrder =
+                String(order.source || "").toLowerCase() === "visago" ||
+                Boolean((order as any).external_id) ||
+                String(std.stageWaivers?.info_confirmation?.by || "").toLowerCase() === "visago" ||
+                String(std.stageWaivers?.info_confirmation?.reason || "").includes("VisaGo");
+            if (isVisagoOrder && bookedAccounts.length > 0 && !tracks.some((t) => t.status === "committed")) {
+                const firstBooked = bookedAccounts[0];
+                const actualPlace = String(firstBooked.actual_place || "").trim();
+                const country =
+                    String(firstBooked.destination || customers[0]?.destination || "").trim() ||
+                    (order.visa_type === "fr" ? "法国" : order.visa_type === "es" ? "西班牙" : "");
+                if (country) {
+                    const hit = tracks.find((t) => t.status !== "archived" && t.country === country);
+                    if (hit) {
+                        hit.status = "committed";
+                        hit.updated_time = now;
+                        const tag = `已约到：${actualPlace}`;
+                        if (!String(hit.note || "").includes(actualPlace)) {
+                            hit.note = hit.note ? `${hit.note}；${tag}` : tag;
+                        }
+                    } else {
+                        const plats: PoolPlatform[] = Array.isArray(firstBooked.platforms) && firstBooked.platforms.length > 0
+                            ? firstBooked.platforms
+                            : country === "法国"
+                              ? ["fv", "tls"]
+                              : country === "西班牙"
+                                ? ["bls"]
+                                : ["德国", "瑞士", "英国"].includes(country)
+                                  ? ["tls"]
+                                  : ["vfs"];
+                        tracks.push({
+                            id: nanoid(6),
+                            country,
+                            visa_type: order.visa_type || (country === "法国" ? "fr" : country === "西班牙" ? "es" : "schengen"),
+                            platforms: plats,
+                            status: "committed",
+                            created_time: order.create_time || now,
+                            updated_time: now,
+                            note: `VisaGo 已约到日期，自动锁定：${actualPlace}`,
+                        });
+                    }
+                    tracksChanged = true;
+                    const lockRemark = `【自动锁定递签国】VisaGo 来源订单已约到日期（${actualPlace}），自动锁定 ${country}`;
+                    const hasLockRemark = (order.remarks || []).some((r) => String(r?.content || "").includes("【自动锁定递签国】"));
+                    if (!hasLockRemark) {
+                        await ctx.appendRemark(lockRemark, "auto");
+                    }
+                }
+            }
+
             if (activeTracks.length > 1) {
-                const bookedAccounts = activeAccounts.filter((a: any) => String(a.actual_place || "").trim());
                 const existingRemarks = Array.isArray(order.remarks) ? [...order.remarks] : [];
                 for (const acc of bookedAccounts) {
                     const actualPlace = String(acc.actual_place || "").trim();
