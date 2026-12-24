@@ -923,7 +923,11 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                     return { ...item, needs_replacement: true, status: "preparing" as const };
                 });
                 nextMatMap[c.id] = items;
-                if (items.length === 0 || !items.every((it) => it.status === "ready")) {
+                const isItemReady = (it: OrderMaterialItem) =>
+                    it.status === "ready" &&
+                    !it.needs_replacement &&
+                    (!it.file_url || (it.review_status !== "pending_review" && it.review_status !== "rejected"));
+                if (items.length === 0 || !items.every(isItemReady)) {
                     allReady = false;
                 }
                 if (items.some((it) => Boolean(it.file_url))) {
@@ -933,7 +937,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
 
             const packageInputs = (map: Record<string, OrderMaterialItem[]>) => JSON.stringify(
                 customers.map((customer) => (map[customer.id] || []).map((item) =>
-                    [item.name, item.status, item.file_url, item.file_name, Boolean(item.needs_replacement)],
+                    [item.name, item.status, item.review_status || "", item.file_url, item.file_name, Boolean(item.needs_replacement)],
                 )),
             );
             const packageChanged = packageInputs(nextMatMap) !== packageInputs(std.materials_by_customer || {});

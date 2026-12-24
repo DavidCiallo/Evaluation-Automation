@@ -237,7 +237,12 @@ async function evalRequirement(
                     continue;
                 }
                 total += items.length;
-                const cReady = items.filter((it) => it.status === "ready").length;
+                const cReady = items.filter(
+                    (it) =>
+                        it.status === "ready" &&
+                        !it.needs_replacement &&
+                        (!it.file_url || (it.review_status !== "pending_review" && it.review_status !== "rejected")),
+                ).length;
                 ready += cReady;
                 if (cReady < items.length) {
                     incomplete.push(`${c.name || "未命名"} ${cReady}/${items.length}`);

@@ -207,11 +207,19 @@ export function MaterialsCard({
 
     const cycleStatus = async (cid: string, itemId: string) => {
         const items = matMap[cid] || [];
-        const nextItems = items.map((it) =>
-            it.id === itemId
-                ? { ...it, status: STATUS_META[it.status].next, updated_at: Date.now() }
-                : it,
-        );
+        const now = Date.now();
+        const nextItems = items.map((it) => {
+            if (it.id !== itemId) return it;
+            const nextStatus = STATUS_META[it.status].next;
+            return {
+                ...it,
+                status: nextStatus,
+                ...(nextStatus === "ready" && it.file_url
+                    ? { review_status: "approved" as MaterialReviewStatus, reviewed_at: now }
+                    : {}),
+                updated_at: now,
+            };
+        });
         await saveMap({ ...matMap, [cid]: nextItems });
     };
 
@@ -244,10 +252,19 @@ export function MaterialsCard({
             toast.error("请先替换与当前递签国不符的材料");
             return;
         }
+        if (items.some((item) => item.review_warning && item.review_status !== "approved")) {
+            toast.error("存在质检异常项，请先逐份复审确认");
+            return;
+        }
         const now = Date.now();
-        const nextItems = items.map((it) =>
-            it.status === "ready" ? it : { ...it, status: "ready" as OrderMaterialStatus, updated_at: now },
-        );
+        const nextItems = items.map((it) => ({
+            ...it,
+            status: "ready" as OrderMaterialStatus,
+            ...(it.file_url && it.review_status !== "approved"
+                ? { review_status: "approved" as MaterialReviewStatus, reviewed_at: now }
+                : {}),
+            updated_at: now,
+        }));
         await saveMap({ ...matMap, [cid]: nextItems });
         toast.success("已将该客户全部材料标为就绪");
     };
@@ -356,7 +373,7 @@ export function MaterialsCard({
                           ...it,
                           file_url: uploaded.url,
                           file_name: file.name,
-                          status: (reviewWarning ? "preparing" : "ready") as OrderMaterialStatus,
+                          status: "preparing" as OrderMaterialStatus,
                           review_status: "pending_review" as MaterialReviewStatus,
                           review_warning: reviewWarning,
                           updated_at: Date.now(),
@@ -490,7 +507,7 @@ export function MaterialsCard({
                         (it.name === item.category || it.name.includes(item.category) || item.category.includes(it.name)) &&
                         (!it.file_url || it.needs_replacement),
                 );
-                const nextStatus: OrderMaterialStatus = item.review_warning ? "preparing" : "ready";
+                const nextStatus: OrderMaterialStatus = "preparing";
                 if (hitIdx >= 0) {
                     workingItems[hitIdx] = {
                         ...workingItems[hitIdx],
@@ -567,7 +584,12 @@ export function MaterialsCard({
     for (const c of customers) {
         const list = matMap[c.id] || [];
         totalItems += list.length;
-        readyItems += list.filter((it) => it.status === "ready").length;
+        readyItems += list.filter(
+            (it) =>
+                it.status === "ready" &&
+                !it.needs_replacement &&
+                (!it.file_url || (it.review_status !== "pending_review" && it.review_status !== "rejected")),
+        ).length;
         pendingReviewItems += list.filter((it) => it.file_url && it.review_status === "pending_review").length;
         warningItems += list.filter((it) => Boolean(it.review_warning)).length;
     }
@@ -690,9 +712,9 @@ export function MaterialsCard({
                     )}
                 </div>
             </CardHeader>
-            {(std.materials_ready_at || std.materials_zip_url) && (
+            {((std.materials_ready_at && totalItems > 0 && readyItems === totalItems) || std.materials_zip_url) && (
                 <div className="mx-4 mb-3 flex flex-wrap items-center gap-2 rounded-md border bg-muted/40 px-3 py-1.5 text-xs sm:mx-6">
-                    {std.materials_ready_at && (
+                    {std.materials_ready_at && totalItems > 0 && readyItems === totalItems && (
                         <span className="text-muted-foreground">
                             材料齐备于 {formatDateTime(std.materials_ready_at)}
                         </span>
