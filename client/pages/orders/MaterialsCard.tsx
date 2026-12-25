@@ -113,6 +113,14 @@ const REVIEW_STATUS_META: Record<MaterialReviewStatus, { label: string; cls: str
     rejected: { label: "驳回", cls: "border-red-200 bg-red-50 text-red-700" },
 };
 
+const CRITICAL_WARNING_RE =
+    /非本人|姓名不符|护照号|身份证|签证中心|领区|目的地|国家不符|机票|行程|酒店|保险|已过期|过期|有效期不足|时间不符|日期不符/;
+
+function formatReviewWarning(raw: string): { text: string; critical: boolean } {
+    const cleaned = raw.trim().replace(/^非签证材料[（(](.+)[）)]$/, "$1");
+    return { text: cleaned, critical: CRITICAL_WARNING_RE.test(cleaned) };
+}
+
 function formatDateTime(ts: number): string {
     const d = new Date(ts);
     const pad = (n: number) => String(n).padStart(2, "0");
@@ -967,6 +975,13 @@ export function MaterialsCard({
                                                                     {clsBadge.label}
                                                                 </span>
                                                             )}
+                                                            {it.file_url && it.review_status && REVIEW_STATUS_META[it.review_status] && (
+                                                                <span
+                                                                    className={`inline-flex w-10 shrink-0 items-center justify-center rounded-full border py-0.5 text-center text-[10px] leading-none font-medium ${REVIEW_STATUS_META[it.review_status].cls}`}
+                                                                >
+                                                                    {REVIEW_STATUS_META[it.review_status].label}
+                                                                </span>
+                                                            )}
                                                             {it.scope === "country" && (
                                                                 <span className="inline-flex shrink-0 items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[10px] leading-none font-medium text-amber-700">
                                                                     国家专属{it.country ? ` · ${it.country}` : ""}
@@ -977,44 +992,52 @@ export function MaterialsCard({
                                                                     通用
                                                                 </span>
                                                             )}
-                                                            {it.review_warning && (
-                                                                <AlertTriangle
-                                                                    title={it.review_warning}
-                                                                    className="size-3.5 shrink-0 text-amber-500"
-                                                                />
+                                                            {it.file_name && (
+                                                                <div className="w-[180px] shrink-0 truncate">
+                                                                    {it.file_url ? (
+                                                                        <button
+                                                                            type="button"
+                                                                            onClick={() =>
+                                                                                setPreview({
+                                                                                    url: resolvePreviewUrl(it.file_url!),
+                                                                                    name: it.file_name || it.name,
+                                                                                })
+                                                                            }
+                                                                            title={`${it.file_name}（点击预览）`}
+                                                                            className="text-muted-foreground hover:text-primary block w-full cursor-pointer truncate text-left text-xs underline-offset-2 hover:underline"
+                                                                        >
+                                                                            ({it.file_name})
+                                                                        </button>
+                                                                    ) : (
+                                                                        <span
+                                                                            title={it.file_name}
+                                                                            className="text-muted-foreground block w-full truncate text-xs"
+                                                                        >
+                                                                            ({it.file_name})
+                                                                        </span>
+                                                                    )}
+                                                                </div>
                                                             )}
-                                                            {it.file_url && it.review_status && REVIEW_STATUS_META[it.review_status] && (
-                                                                <span
-                                                                    className={`inline-flex w-10 shrink-0 items-center justify-center rounded-full border py-0.5 text-center text-[10px] leading-none font-medium ${REVIEW_STATUS_META[it.review_status].cls}`}
-                                                                >
-                                                                    {REVIEW_STATUS_META[it.review_status].label}
-                                                                </span>
-                                                            )}
-                                                            {it.file_name && it.file_url ? (
-                                                                <button
-                                                                    type="button"
-                                                                    onClick={() =>
-                                                                        setPreview({
-                                                                            url: resolvePreviewUrl(it.file_url!),
-                                                                            name: it.file_name || it.name,
-                                                                        })
-                                                                    }
-                                                                    title="点击预览（本机上传直接本地秒开）"
-                                                                    className="text-muted-foreground hover:text-primary max-w-[180px] cursor-pointer truncate text-left text-xs underline-offset-2 hover:underline"
-                                                                >
-                                                                    ({it.file_name})
-                                                                </button>
-                                                            ) : it.file_name ? (
-                                                                <span className="text-muted-foreground max-w-[180px] truncate text-xs">
-                                                                    ({it.file_name})
-                                                                </span>
-                                                            ) : null}
+                                                            {it.review_warning &&
+                                                                (() => {
+                                                                    const w = formatReviewWarning(it.review_warning);
+                                                                    return (
+                                                                        <span
+                                                                            title={w.text}
+                                                                            className={`inline-flex min-w-0 items-center gap-1 text-xs ${
+                                                                                w.critical ? "text-red-600" : "text-amber-700"
+                                                                            }`}
+                                                                        >
+                                                                            <AlertTriangle
+                                                                                className={`size-3.5 shrink-0 ${
+                                                                                    w.critical ? "text-red-500" : "text-amber-500"
+                                                                                }`}
+                                                                            />
+                                                                            <span className="truncate">{w.text}</span>
+                                                                        </span>
+                                                                    );
+                                                                })()}
                                                         </div>
-                                                        {it.review_warning && (
-                                                            <p className="pl-5 text-xs text-amber-700">
-                                                                {it.review_warning}
-                                                            </p>
-                                                        )}
                                                         {it.note && (
                                                             <p className="text-muted-foreground pl-5 text-xs leading-snug">
                                                                 {it.note}
