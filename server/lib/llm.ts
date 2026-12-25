@@ -21,7 +21,8 @@ export async function llmChat(messages: LlmMessage[], opts?: { temperature?: num
         messages,
         temperature: opts?.temperature ?? 0.2,
     };
-    if (opts?.maxTokens) body.max_tokens = opts.maxTokens;
+    // 兼容推理/思考模型（如 deepseek/gemini thinking）：过小的 max_tokens 会被思考过程耗尽导致 content 为空
+    if (opts?.maxTokens) body.max_tokens = Math.max(opts.maxTokens, 1024);
 
     const res = await fetch(url, {
         method: "POST",

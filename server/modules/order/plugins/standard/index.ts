@@ -1638,32 +1638,27 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                             `${orderAuditContext}\n\n` +
                             `请重点核查：\n` +
                             `1. 人物一致（最高优先级）：仔细核对文档中出现的中文姓名、拼音姓名、护照号、身份证号、出生日期，只要明确出现其他人的名字（不在本订单申请人名单内），必须判为不通过（例如「非本人(文档为刘忆)」）；\n` +
-                            `2. 目的地与领区一致：酒店/机票/行程单/预约单/保险的国家与城市是否与订单目的地、申请国轨道、预约递签信息一致；\n` +
-                            `3. 时间逻辑一致：证件/流水/在职证明/预约单是否过期，机票/酒店/保险起止日期是否覆盖表单出行时间且不早于递签日；\n` +
+                            `2. 目的地与领区一致：机票/酒店/行程单/预约单/保险的目的地国家与城市是否与本订单目的地、申请国轨道、预约递签信息一致；\n` +
+                            `3. 行程/机票/时间一致性：同一文档内行程单与机票/酒店的日期和城市是否互相冲突；证件/流水/在职证明/预约单是否过期；机票/酒店/保险起止日期是否覆盖出行时间且不早于递签日；\n` +
                             `4. 材料硬伤：画面模糊/反光/关键信息裁切、缺公章或签字、空白损坏、申根保险保额不足3万欧元、非签证材料。\n` +
-                            `只返回纯 JSON：{"ok": true或false, "warning": "无问题留空；若是无关/非签证材料直接写画面或文档内容本身（如「宠物疫苗本」「人像与猫自拍」，不要加「非签证材料」前缀）；其余问题写极简短语（16字以内，如「非本人(文档为刘忆)」「签证中心不符」「机票行程不符」「已过期」「缺公章」），不要解释"}`;
+                            `只返回纯 JSON：{"ok": true或false, "warning": "无问题留空；若是无关/非签证材料直接写画面或文档内容本身（如「宠物疫苗本」「人像与猫自拍」，不要加「非签证材料」前缀）；其余问题写极简短语（18字以内，如「非本人(文档为刘忆)」「目的地不符(新西兰)」「机票与行程日期冲突」「已过期」「缺公章」），不要解释"}`;
 
                         let reviewReply = "";
                         if (ext === ".pdf") {
                             const pdf = await ensurePdf();
+                            const pdfImgs = ensurePdfJpegDataUrls();
                             if (pdf && pdf.text.length >= 20) {
-                                reviewReply = await llmChat(
-                                    [
-                                        { role: "system", content: reviewInstruction },
-                                        { role: "user", content: `文件名：${name}\n正文内容：\n${pdf.text.slice(0, 2600)}` },
-                                    ],
-                                    { temperature: 0, maxTokens: 180 },
-                                );
-                            } else {
-                                // 扫描版/纯图片 PDF：提取内嵌 JPEG 页面直接交由多模态 Vision 模型审阅
-                                const pdfImgs = ensurePdfJpegDataUrls();
-                                if (pdfImgs.length > 0) {
+                                // 若 PDF 同时包含正文与内嵌扫描页/机票截图（混合型 PDF），一并交给模型交叉核对
+                                if (pdfImgs.length > 0 && /机票|行程|酒店|签证|申请表|预约/.test(category)) {
                                     reviewReply = await llmChat(
                                         [
                                             {
                                                 role: "user",
                                                 content: [
-                                                    { type: "text", text: `${reviewInstruction}\n文件名：${name}` },
+                                                    {
+                                                        type: "text",
+                                                        text: `${reviewInstruction}\n\n文件名：${name}\n正文内容：\n${pdf.text.slice(0, 2600)}`,
+                                                    },
                                                     ...pdfImgs.map((u) => ({
                                                         type: "image_url" as const,
                                                         image_url: { url: u, detail: "auto" as const },
@@ -1671,9 +1666,34 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                                 ],
                                             },
                                         ],
-                                        { temperature: 0, maxTokens: 180 },
+                                        { temperature: 0, maxTokens: 1500 },
+                                    );
+                                } else {
+                                    reviewReply = await llmChat(
+                                        [
+                                            { role: "system", content: reviewInstruction },
+                                            { role: "user", content: `文件名：${name}\n正文内容：\n${pdf.text.slice(0, 2600)}` },
+                                        ],
+                                        { temperature: 0, maxTokens: 1500 },
                                     );
                                 }
+                            } else if (pdfImgs.length > 0) {
+                                // 扫描版/纯图片 PDF：提取内嵌 JPEG 页面直接交由多模态 Vision 模型审阅
+                                reviewReply = await llmChat(
+                                    [
+                                        {
+                                            role: "user",
+                                            content: [
+                                                { type: "text", text: `${reviewInstruction}\n文件名：${name}` },
+                                                ...pdfImgs.map((u) => ({
+                                                    type: "image_url" as const,
+                                                    image_url: { url: u, detail: "auto" as const },
+                                                })),
+                                            ],
+                                        },
+                                    ],
+                                    { temperature: 0, maxTokens: 1500 },
+                                );
                             }
                         } else if (IMAGE_MIME[ext]) {
                             const dataUrl = ensureImageDataUrl();
@@ -1688,7 +1708,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                             ],
                                         },
                                     ],
-                                    { temperature: 0, maxTokens: 180 },
+                                    { temperature: 0, maxTokens: 1500 },
                                 );
                             }
                         }
