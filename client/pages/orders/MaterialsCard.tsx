@@ -173,7 +173,7 @@ export function MaterialsCard({
 
     const [saving, setSaving] = useState(false);
     const [packing, setPacking] = useState(false);
-    const [auditingCid, setAuditingCid] = useState<string | null>(null);
+    const [auditProgress, setAuditProgress] = useState<{ cid: string; done: number; total: number } | null>(null);
     const [newItemText, setNewItemText] = useState<Record<string, string>>({});
     const [uploadingId, setUploadingId] = useState<string | null>(null);
     const [bulkProgress, setBulkProgress] = useState<{
@@ -342,52 +342,86 @@ export function MaterialsCard({
         const items = matMap[cid] || [];
         const withFiles = items.filter((it) => it.file_url);
         if (withFiles.length === 0) return;
-        setAuditingCid(cid);
+        const total = withFiles.length;
+        let doneCount = 0;
+        let warnCount = 0;
+        setAuditProgress({ cid, done: 0, total });
+
+        const workingItems: OrderMaterialItem[] = [...items];
+        let saveChain = Promise.resolve();
+        const enqueueSave = () => {
+            const snapshot = [...workingItems];
+            saveChain = saveChain.then(async () => {
+                try {
+                    await orderApi.pluginAction({
+                        id: order.id,
+                        plugin_id: STANDARD_PLUGIN_ID,
+                        action: "save-materials",
+                        payload: { materials_by_customer: { ...matMap, [cid]: snapshot } },
+                        auth,
+                    });
+                    await reload();
+                } catch {
+                    // final save below
+                }
+            });
+            return saveChain;
+        };
+
         try {
-            const clsRes: any = await orderApi.pluginAction({
-                id: order.id,
-                plugin_id: STANDARD_PLUGIN_ID,
-                action: "classify-materials",
-                payload: {
-                    customer_id: cid,
-                    files: withFiles.map((it) => ({ filename: it.file_name || it.name, url: it.file_url })),
-                },
-                auth,
-            });
-            const classified: Array<{
-                url: string;
-                category?: string;
-                method?: MaterialClassificationMethod;
-                review_warning?: string | null;
-            }> = clsRes?.data?.result?.items || [];
-            const resByUrl = new Map<string, (typeof classified)[number]>();
-            for (const row of classified) {
-                if (row?.url) resByUrl.set(row.url, row);
-            }
-            let warnCount = 0;
-            const now = Date.now();
-            const nextItems = items.map((it) => {
-                if (!it.file_url || !resByUrl.has(it.file_url)) return it;
-                const r = resByUrl.get(it.file_url)!;
-                const w = r.review_warning || null;
-                if (w) warnCount += 1;
-                return {
-                    ...it,
-                    ...(it.classified_by !== "manual" && !it.scope && r.category ? { name: r.category } : {}),
-                    ...(it.classified_by !== "manual" && r.method ? { classified_by: r.method } : {}),
-                    review_warning: w,
-                    ...(w && it.review_status === "approved"
-                        ? { review_status: "pending_review" as MaterialReviewStatus, status: "preparing" as OrderMaterialStatus }
-                        : {}),
-                    updated_at: now,
-                };
-            });
-            await saveMap({ ...matMap, [cid]: nextItems });
+            let cursor = 0;
+            const concurrency = Math.min(3, total);
+            await Promise.all(
+                Array.from({ length: concurrency }, async () => {
+                    while (cursor < total) {
+                        const target = withFiles[cursor++];
+                        try {
+                            const clsRes: any = await orderApi.pluginAction({
+                                id: order.id,
+                                plugin_id: STANDARD_PLUGIN_ID,
+                                action: "classify-materials",
+                                payload: {
+                                    customer_id: cid,
+                                    files: [{ filename: target.file_name || target.name, url: target.file_url }],
+                                },
+                                auth,
+                            });
+                            const r = clsRes?.data?.result?.items?.[0];
+                            if (r) {
+                                const w = r.review_warning || null;
+                                if (w) warnCount += 1;
+                                const idx = workingItems.findIndex((x) => x.id === target.id);
+                                if (idx >= 0) {
+                                    const cur = workingItems[idx];
+                                    workingItems[idx] = {
+                                        ...cur,
+                                        ...(cur.classified_by !== "manual" && !cur.scope && r.category ? { name: r.category } : {}),
+                                        ...(cur.classified_by !== "manual" && r.method ? { classified_by: r.method } : {}),
+                                        review_warning: w,
+                                        ...(w && cur.review_status === "approved"
+                                            ? { review_status: "pending_review" as MaterialReviewStatus, status: "preparing" as OrderMaterialStatus }
+                                            : {}),
+                                        updated_at: Date.now(),
+                                    };
+                                }
+                                void enqueueSave();
+                            }
+                        } catch {
+                            // single file failure does not block others
+                        } finally {
+                            doneCount += 1;
+                            setAuditProgress({ cid, done: doneCount, total });
+                        }
+                    }
+                }),
+            );
+            await saveChain;
+            await saveMap({ ...matMap, [cid]: workingItems });
             toast.success(warnCount > 0 ? `AI 核验完成，发现 ${warnCount} 份异常` : "AI 核验完成，未发现异常");
         } catch (e: any) {
             toast.error(`AI 核验失败: ${e?.message || "未知错误"}`);
         } finally {
-            setAuditingCid(null);
+            setAuditProgress(null);
         }
     };
 
@@ -871,10 +905,12 @@ export function MaterialsCard({
                                                 variant="outline"
                                                 className="h-6 px-2 text-[11px]"
                                                 onClick={() => recheckCustomerMaterials(c.id)}
-                                                disabled={saving || auditingCid === c.id}
+                                                disabled={saving || auditProgress?.cid === c.id}
                                             >
                                                 <Sparkles className="mr-1 size-3" />
-                                                {auditingCid === c.id ? "核验中..." : "AI 核验"}
+                                                {auditProgress?.cid === c.id
+                                                    ? `核验 ${auditProgress.done}/${auditProgress.total}`
+                                                    : "AI 核验"}
                                             </Button>
                                         )}
                                         {items.some((it) => it.file_url && it.review_status !== "approved" && !it.review_warning) && (
