@@ -1204,7 +1204,7 @@ export const standardOrderPlugin: ServerOrderPlugin = {
             };
 
             const FILENAME_RULES: Array<[RegExp, string]> = [
-                [/预约信|预约单|申请表|审核表|签证中心|appointment|application|checklist|\btls\b|\bvfs\b|\bfv\b|\bvisa\b/i, "签证申请表/预约单"],
+                [/预约信|预约单|申请表|审核表|签证中心|appointment|application|checklist|\btls\b|\bvfs\b|\bfv\b|visa[\s_-]*(form|app|checklist|receipt)/i, "签证申请表/预约单"],
                 [/解释信|同意函|声明书|说明信|cover\s*letter|consent|declaration|explanation/i, "解释信/同意函"],
                 [/证件照|白底照|大一寸|小二寸|照片|\bphoto\b|portrait|id[\s_-]*photo/i, "证件照"],
                 [/机票|航班|air\s*ticket|flight|e-?ticket|boarding|itinerary[\s+&-]*ticket|\bticket\b/i, "机票预订单"],
@@ -1419,6 +1419,34 @@ export const standardOrderPlugin: ServerOrderPlugin = {
                                     if (matched) {
                                         category = matched;
                                         method = "pdf_llm";
+                                    }
+                                }
+                            } else if (llmReady) {
+                                // 扫描版/纯图片 PDF：提取内嵌 JPEG 页面交由 Vision 分类（如 VISA.pdf 实际是护照扫描件）
+                                const pdfImgs = ensurePdfJpegDataUrls();
+                                if (pdfImgs.length > 0) {
+                                    const reply = await llmChat(
+                                        [
+                                            {
+                                                role: "user",
+                                                content: [
+                                                    {
+                                                        type: "text",
+                                                        text: `请判断这份扫描 PDF 签证材料属于以下哪一类，只回复类别名称本身：\n${MATERIAL_CATEGORIES.join("、")}`,
+                                                    },
+                                                    {
+                                                        type: "image_url",
+                                                        image_url: { url: pdfImgs[0], detail: "low" },
+                                                    },
+                                                ],
+                                            },
+                                        ],
+                                        { temperature: 0, maxTokens: 60 },
+                                    );
+                                    const matched = matchCategory(reply);
+                                    if (matched) {
+                                        category = matched;
+                                        method = "vision";
                                     }
                                 }
                             }

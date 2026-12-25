@@ -346,19 +346,27 @@ export function MaterialsCard({
                 },
                 auth,
             });
-            const classified: Array<{ url: string; review_warning?: string | null }> = clsRes?.data?.result?.items || [];
-            const warnByUrl = new Map<string, string | null>();
+            const classified: Array<{
+                url: string;
+                category?: string;
+                method?: MaterialClassificationMethod;
+                review_warning?: string | null;
+            }> = clsRes?.data?.result?.items || [];
+            const resByUrl = new Map<string, (typeof classified)[number]>();
             for (const row of classified) {
-                if (row?.url) warnByUrl.set(row.url, row.review_warning || null);
+                if (row?.url) resByUrl.set(row.url, row);
             }
             let warnCount = 0;
             const now = Date.now();
             const nextItems = items.map((it) => {
-                if (!it.file_url || !warnByUrl.has(it.file_url)) return it;
-                const w = warnByUrl.get(it.file_url) || null;
+                if (!it.file_url || !resByUrl.has(it.file_url)) return it;
+                const r = resByUrl.get(it.file_url)!;
+                const w = r.review_warning || null;
                 if (w) warnCount += 1;
                 return {
                     ...it,
+                    ...(it.classified_by !== "manual" && !it.scope && r.category ? { name: r.category } : {}),
+                    ...(it.classified_by !== "manual" && r.method ? { classified_by: r.method } : {}),
                     review_warning: w,
                     ...(w && it.review_status === "approved"
                         ? { review_status: "pending_review" as MaterialReviewStatus, status: "preparing" as OrderMaterialStatus }

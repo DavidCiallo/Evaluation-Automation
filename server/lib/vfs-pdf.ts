@@ -199,13 +199,18 @@ export async function extractPdfTextAsync(raw: Buffer, maxPages = 6): Promise<st
                 .trim();
             if (line) pages.push(line);
         }
-        await doc.destroy().catch(() => {});
-        const joined = pages.join("\n").trim();
-        if (joined) return joined;
+        try {
+            if (typeof doc.destroy === "function") await doc.destroy();
+            else if (typeof loadingTask.destroy === "function") await loadingTask.destroy();
+        } catch {
+            // ignore cleanup error
+        }
+        // pdfjs 成功解析后直接返回（空字符串表示纯扫描/图片型 PDF，绝不回退到容易出乱码的 sync 解析）
+        return pages.join("\n").trim();
     } catch {
-        // fallback below
+        // 仅当 pdfjs 本身报错时才回退到零依赖 extractPdfText
+        return extractPdfText(raw);
     }
-    return extractPdfText(raw);
 }
 
 /**
